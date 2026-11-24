@@ -31,6 +31,7 @@
 //! See `stdlib/README.md` for how to add a new module.
 
 const STD_COLLECTIONS: &str = include_str!("../stdlib/collections.br");
+const STD_ECS: &str = include_str!("../stdlib/ecs.br");
 const STD_IDENTITY: &str = include_str!("../stdlib/identity.br");
 const STD_UI: &str = include_str!("../stdlib/ui.br");
 
@@ -44,6 +45,7 @@ const STD_UI: &str = include_str!("../stdlib/ui.br");
 pub fn lookup(module: &str) -> Option<&'static str> {
     Some(match module {
         "collections" => STD_COLLECTIONS,
+        "ecs" => STD_ECS,
         "identity" => STD_IDENTITY,
         "ui" => STD_UI,
         _ => return None,

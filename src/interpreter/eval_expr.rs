@@ -881,6 +881,13 @@ impl Interpreter {
     fn eval_expr_call(&mut self, callee_expr: &Expr, args: &[Arg], env: EnvRef, line: usize) -> Eval {
         // channel/oneshot/broadcast/watch without type args: return (Sender, Receiver) pair
         if let ExprKind::Var(name) = &callee_expr.kind {
+            if name == "despawn" && self.ecs.active && !Self::user_shadows_builtin(&env, "despawn") && args.is_empty() {
+                if let Some((id, _)) = self.ecs.current_entity {
+                    self.ecs.queue_despawn(id.max(0) as usize);
+                    return Ok(Value::Void);
+                }
+                return Err(err("despawn() called outside an entity query/system", line));
+            }
             if !Self::user_shadows_builtin(&env, name) && matches!(name.as_str(), "channel" | "oneshot" | "broadcast" | "watch") {
                 let buf = Rc::new(RefCell::new(VecDeque::new()));
                 let closed = Rc::new(RefCell::new(false));
@@ -2273,6 +2280,32 @@ impl Interpreter {
                     }
                 }
                 let obj = self.eval_expr(obj_expr, Rc::clone(&env))?;
+                if let Value::Object(o) = &obj {
+                    let ty = o.borrow().type_name.clone();
+                    if ty == crate::interpreter::ecs::ECS_NS_TYPE {
+                        match field.as_str() {
+                            "time" => if let Some(t) = self.ecs.resources.get("Time") { return Ok(t.clone()); }
+                            "input" => if let Some(inp) = self.ecs.resources.get("ButtonInput") { return Ok(inp.clone()); }
+                            "commands" => return Ok(make_object(crate::interpreter::ecs::ECS_COMMANDS_TYPE.to_string(), Vec::new())),
+                            "resource" => return Ok(make_object(crate::interpreter::ecs::ECS_RESOURCE_NS_TYPE.to_string(), Vec::new())),
+                            "entity" => {
+                                if let Some((id, _)) = self.ecs.current_entity {
+                                    return Ok(self.ecs.make_entity_value(id.max(0) as usize));
+                                }
+                            }
+                            _ => {}
+                        }
+                    } else if ty == crate::interpreter::ecs::ECS_RESOURCE_NS_TYPE {
+                        if let Some(res) = self.ecs.resources.get(field) {
+                            return Ok(res.clone());
+                        }
+                    } else if ty == "Transform" && matches!(field.as_str(), "x" | "y" | "z") {
+                        let trans = o.borrow().fields.iter().find(|(k, _)| k == "translation").map(|(_, v)| v.clone());
+                        if let Some(tval) = trans {
+                            return self.get_field(tval, field, line);
+                        }
+                    }
+                }
                 self.get_field(obj, field, line)
             }
 
@@ -2770,9 +2803,7 @@ impl Interpreter {
                 Err(err("SliceRange cannot appear outside an index expression", line))
             }
 
-            ExprKind::EcsFetch(_) => {
-                Err(err("ECS fetch expressions (single/first/any) require a live Bevy ECS World", line))
-            }
+            ExprKind::EcsFetch(f) => self.eval_ecs_fetch(f, env, line),
 
             ExprKind::Query(q) => self.eval_query_expr(q, env, line),
         }

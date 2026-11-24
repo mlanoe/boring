@@ -84,10 +84,23 @@ pub enum ThreadingMode {
     Single,
 }
 
+/// ECS implementation backend — controls whether native ECS constructs
+/// (`@component`, `@resource`, `@game`, `@schedule`, `query`, `for ... where`, etc.)
+/// target Bevy (`bevy_ecs`) or Boring's own pure-Boring ECS (`boring.ecs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EcsBackend {
+    /// Default: emit `bevy_ecs` / `bevy` Rust code.
+    #[default]
+    Bevy,
+    /// In-house Boring ECS implementation (`stdlib/ecs.br`), which also runs in the interpreter.
+    Boring,
+}
+
 #[derive(Debug, Clone)]
 pub struct TranspileConfig {
     pub mode: TranspileMode,
     pub threading: ThreadingMode,
+    pub ecs_backend: EcsBackend,
     /// Stack size threshold for auto-boxing (default: 256 bytes). Types larger than this
     /// are silently promoted to Box<T>. Configurable via `--inline-auto-bytes N`.
     pub inline_auto_bytes: usize,
@@ -212,6 +225,7 @@ impl Default for TranspileConfig {
         Self {
             mode: TranspileMode::Strict,
             threading: ThreadingMode::Multi,
+            ecs_backend: EcsBackend::Bevy,
             inline_auto_bytes: 256,
             instrument: false,
             sanitize: None::<&'static str>,
@@ -526,6 +540,26 @@ fn mark_by_value_instance_params(original: &Program, items: &mut [Item]) {
 }
 
 pub fn transpile_with_config(program: &Program, config: TranspileConfig) -> TranspileOutput {
+    let ecs_injected_program;
+    let program = if config.ecs_backend == EcsBackend::Boring && program_uses_ecs(program) {
+        let already_imports_ecs = program.items.iter().any(|it| matches!(it, Item::Use(u) if u.path == ["boring", "ecs"]));
+        if !already_imports_ecs {
+            let mut cloned = program.clone();
+            cloned.items.insert(0, Item::Use(UseDecl {
+                path: vec!["boring".to_string(), "ecs".to_string()],
+                glob: true,
+                items: Vec::new(),
+                line: 0,
+                col: 0,
+            }));
+            ecs_injected_program = cloned;
+            &ecs_injected_program
+        } else {
+            program
+        }
+    } else {
+        program
+    };
     let rewritten = external_closure_borrow::infer(program);
     let program = rewritten.as_ref().unwrap_or(program);
     // `BORING_TYPE_TABLE=replay`: a first emission records the typing answers, the real one reads them
@@ -3057,7 +3091,11 @@ impl Transpiler {
             self.line(&format!("use std::f64::consts::{{{}}};", f64_consts.join(", ")));
         }
         self.line("use std::time::Duration;");
-        if program_uses_ecs(program) {
+        if self.config.ecs_backend == EcsBackend::Boring && program_uses_ecs(program) {
+            self.downcast_traits.insert("Component".to_string());
+            self.downcast_traits.insert("Resource".to_string());
+        }
+        if self.config.ecs_backend == EcsBackend::Bevy && program_uses_ecs(program) {
             self.line("use bevy::prelude::*;");
             self.line("use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};");
             self.line("use bevy::asset::RenderAssetUsages;");
@@ -3725,7 +3763,12 @@ impl Transpiler {
             if !has_explicit_main {
                 self.line("fn main() {");
                 self.indent += 1;
-                self.line("build_app().run();");
+                if self.config.ecs_backend == EcsBackend::Boring {
+                    self.line("let mut app = build_app();");
+                    self.line("run_ecs_app(&mut app);");
+                } else {
+                    self.line("build_app().run();");
+                }
                 self.indent -= 1;
                 self.line("}");
                 return;

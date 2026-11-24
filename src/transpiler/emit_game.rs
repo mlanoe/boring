@@ -20,6 +20,10 @@ fn collect_all_items<'a>(items: &'a [Item], out: &mut Vec<&'a Item>) {
 
 impl Transpiler {
     pub(crate) fn emit_game_main(&mut self, program: &Program, game: &StructDecl, extra_stmts: &[&Item]) {
+        if self.config.ecs_backend == crate::transpiler::EcsBackend::Boring {
+            self.emit_boring_game_main(program, game, extra_stmts);
+            return;
+        }
         let mut all_items = Vec::new();
         collect_all_items(&program.items, &mut all_items);
         for prog in &self.imported_programs {
@@ -297,6 +301,129 @@ impl Transpiler {
         }
 
         self.line("app");
+        self.indent -= 1;
+        self.line("}");
+    }
+
+    pub(crate) fn emit_boring_game_main(&mut self, program: &Program, _game: &StructDecl, extra_stmts: &[&Item]) {
+        let mut all_items = Vec::new();
+        collect_all_items(&program.items, &mut all_items);
+        for prog in &self.imported_programs {
+            collect_all_items(&prog.items, &mut all_items);
+        }
+
+        let mut resources = Vec::new();
+        for item in &all_items {
+            match item {
+                Item::Struct(s) if (s.is_resource || s.is_game) && (s.fields.is_empty() || s.fields.iter().all(|f| f.default.is_some())) => {
+                    resources.push(s.name.clone());
+                }
+                Item::Let(l) if l.is_resource => {
+                    resources.push(format!("Res_{}", l.name));
+                }
+                _ => {}
+            }
+        }
+
+        let mut startup_systems: Vec<String> = Vec::new();
+        let mut fixed_update_systems: Vec<String> = Vec::new();
+        let mut update_systems: Vec<String> = Vec::new();
+        let mut post_update_systems: Vec<String> = Vec::new();
+
+        let classify = |attrs: &[Attr], fn_name: String, is_ecs: bool,
+                        startup: &mut Vec<String>, fixed: &mut Vec<String>,
+                        update: &mut Vec<String>, post: &mut Vec<String>| {
+            let is_startup = attrs.iter().any(|a| {
+                a.name.eq_ignore_ascii_case("startup")
+                    || (a.name.eq_ignore_ascii_case("schedule") && a.args.iter().any(|x| x.eq_ignore_ascii_case("startup")))
+            });
+            let is_fixed = attrs.iter().any(|a| {
+                a.name.eq_ignore_ascii_case("fixedupdate")
+                    || a.name.eq_ignore_ascii_case("fixed_update")
+                    || (a.name.eq_ignore_ascii_case("schedule") && a.args.iter().any(|x| x.eq_ignore_ascii_case("fixedupdate") || x.eq_ignore_ascii_case("fixed_update")))
+            });
+            let is_post = attrs.iter().any(|a| {
+                a.name.eq_ignore_ascii_case("postupdate")
+                    || a.name.eq_ignore_ascii_case("post_update")
+                    || (a.name.eq_ignore_ascii_case("schedule") && a.args.iter().any(|x| x.eq_ignore_ascii_case("postupdate") || x.eq_ignore_ascii_case("post_update")))
+            });
+            let is_update = attrs.iter().any(|a| {
+                a.name.eq_ignore_ascii_case("update")
+                    || (a.name.eq_ignore_ascii_case("schedule") && a.args.iter().any(|x| x.eq_ignore_ascii_case("update")))
+            }) || (is_ecs && !is_startup && !is_fixed && !is_post);
+
+            if is_startup {
+                startup.push(fn_name);
+            } else if is_fixed {
+                fixed.push(fn_name);
+            } else if is_post {
+                post.push(fn_name);
+            } else if is_update {
+                update.push(fn_name);
+            }
+        };
+
+        for item in &all_items {
+            match item {
+                Item::Struct(s) => {
+                    for m in &s.methods {
+                        if self.is_ecs_fn(m) {
+                            let fn_name = escape_rust_keyword(&format!("{}_{}", camel_to_snake(&s.name), camel_to_snake(&m.name)));
+                            classify(&m.attrs, fn_name, true, &mut startup_systems, &mut fixed_update_systems, &mut update_systems, &mut post_update_systems);
+                        }
+                    }
+                }
+                Item::Fn(f) => {
+                    let is_ecs = self.is_ecs_fn(f);
+                    let fn_name = escape_rust_keyword(&camel_to_snake(&f.name));
+                    classify(&f.attrs, fn_name, is_ecs, &mut startup_systems, &mut fixed_update_systems, &mut update_systems, &mut post_update_systems);
+                }
+                _ => {}
+            }
+        }
+
+        self.line("pub fn build_app() -> App {");
+        self.indent += 1;
+        self.line("let mut app = App::new();");
+        self.line("app.world.insertResource(Arc::<str>::from(\"Time\"), Arc::new(Time::new()) as Arc<dyn Resource>);");
+        self.line("app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(ButtonInput::new()) as Arc<dyn Resource>);");
+        for res in &resources {
+            if res == "Time" || res == "ButtonInput" {
+                continue;
+            }
+            self.line(&format!("app.world.insertResource(Arc::<str>::from(\"{res}\"), Arc::new({res}::default()) as Arc<dyn Resource>);"));
+        }
+        for s in extra_stmts {
+            if matches!(s, Item::Stmt(Stmt::Comment(_))) {
+                continue;
+            }
+            self.emit_item(s);
+        }
+        self.line("app");
+        self.indent -= 1;
+        self.line("}");
+        self.blank();
+
+        self.line("pub fn run_ecs_app(app: &mut App) {");
+        self.indent += 1;
+        for sys in &startup_systems {
+            self.line(&format!("{sys}(&mut app.world);"));
+        }
+        self.line("let max_frames: isize = std::env::var(\"BORING_ECS_FRAMES\").ok().and_then(|s| s.parse().ok()).unwrap_or(app.max_frames);");
+        self.line("for _ in 0..max_frames {");
+        self.indent += 1;
+        for sys in &fixed_update_systems {
+            self.line(&format!("{sys}(&mut app.world);"));
+        }
+        for sys in &update_systems {
+            self.line(&format!("{sys}(&mut app.world);"));
+        }
+        for sys in &post_update_systems {
+            self.line(&format!("{sys}(&mut app.world);"));
+        }
+        self.line("app.world.advanceTick();");
+        self.indent -= 1;
+        self.line("}");
         self.indent -= 1;
         self.line("}");
     }

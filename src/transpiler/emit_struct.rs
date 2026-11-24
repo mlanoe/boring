@@ -357,7 +357,7 @@ impl Transpiler {
             }
         }
         if s.is_component {
-            if !derive_names.iter().any(|d| d == "Component") {
+            if self.config.ecs_backend == EcsBackend::Bevy && !derive_names.iter().any(|d| d == "Component") {
                 derive_names.push("Component".to_string());
             }
             if !has_derive && s.fields.is_empty() {
@@ -369,7 +369,7 @@ impl Transpiler {
                 }
             }
         }
-        if (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Resource") {
+        if self.config.ecs_backend == EcsBackend::Bevy && (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Resource") {
             derive_names.push("Resource".to_string());
         }
         if !has_derive && (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Default") {
@@ -811,6 +811,18 @@ impl Transpiler {
             if Self::is_string_conversion(conv) {
                 self.blank();
                 self.emit_display_impl(conv, &s.name, &s.type_params);
+            }
+        }
+        if self.config.ecs_backend == EcsBackend::Boring {
+            if s.is_component && !s.protocols.iter().any(|p| p == "Component") {
+                self.blank();
+                self.line(&format!("impl Component for {} {{}}", s.name));
+                self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", s.name));
+            }
+            if (s.is_resource || s.is_game) && !s.protocols.iter().any(|p| p == "Resource") {
+                self.blank();
+                self.line(&format!("impl Resource for {} {{}}", s.name));
+                self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", s.name));
             }
         }
 

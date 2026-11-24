@@ -70,6 +70,9 @@ impl Transpiler {
             ExprKind::Nil      => "None".into(),
             ExprKind::Void     => "()".into(),
             ExprKind::EcsFetch(f) => {
+                if self.config.ecs_backend == EcsBackend::Boring {
+                    return self.emit_boring_ecs_fetch(f);
+                }
                 let param_name = self.ecs_fetch_params.borrow().get(&(expr.line, expr.col)).cloned().unwrap_or_else(|| "query".to_string());
                 match f.kind {
                     EcsFetchKind::Single => {
@@ -259,8 +262,24 @@ impl Transpiler {
             }
             ExprKind::Field(obj, field) => self.emit_expr_field(obj, field),
             ExprKind::Index(obj, idx) => self.emit_expr_index(obj, idx),
-            ExprKind::Call(callee, args) => self.emit_call(callee, args),
-            ExprKind::MethodCall(obj, method, args) => self.emit_method_call(obj, method, args),
+            ExprKind::Call(callee, args) => {
+                if self.in_ecs_query && self.config.ecs_backend == EcsBackend::Boring {
+                    if let ExprKind::Var(n) = &callee.kind {
+                        if n == "despawn" && args.is_empty() {
+                            return "__commands.despawn(&__entity)".to_string();
+                        }
+                    }
+                }
+                self.emit_call(callee, args)
+            }
+            ExprKind::MethodCall(obj, method, args) => {
+                if self.in_ecs_query && self.config.ecs_backend == EcsBackend::Boring {
+                    if let Some(code) = self.try_emit_boring_ecs_method(obj, method, args) {
+                        return code;
+                    }
+                }
+                self.emit_method_call(obj, method, args)
+            }
             ExprKind::Pipe(lhs, name, args) => self.emit_pipe(lhs, name, args),
             ExprKind::GenericCall(callee, type_args, args) => self.emit_generic_call(callee, type_args, args),
 
@@ -7548,6 +7567,118 @@ impl Transpiler {
                 }
             }
         }
+    }
+
+    fn emit_boring_ecs_fetch(&self, f: &EcsFetchExpr) -> String {
+        let mut with_names = Vec::new();
+        for c in &f.components {
+            if !c.is_option {
+                if let Some(n) = c.ty.name() {
+                    if n != "Entity" {
+                        with_names.push(n.to_string());
+                    }
+                }
+            }
+        }
+        let (with_vec, without_vec) = Self::boring_ecs_where_vecs(&f.where_clause, &with_names);
+        if f.kind == EcsFetchKind::Any && f.components.is_empty() {
+            return format!("!__world.queryEntities({with_vec}, {without_vec}).is_empty()");
+        }
+        let mut proj_parts = Vec::new();
+        for c in &f.components {
+            let n = c.ty.name().unwrap_or("()");
+            if n == "Entity" {
+                proj_parts.push("__entity.clone()".to_string());
+            } else if c.is_option {
+                proj_parts.push(format!(
+                    "__world.getComponent(&__entity, Arc::<str>::from(\"{n}\")).and_then(|c| c.boring_as_any().downcast_ref::<{n}>().cloned())"
+                ));
+            } else {
+                proj_parts.push(format!(
+                    "__world.getComponent(&__entity, Arc::<str>::from(\"{n}\")).and_then(|c| c.boring_as_any().downcast_ref::<{n}>().cloned()).unwrap()"
+                ));
+            }
+        }
+        let proj = if proj_parts.len() == 1 {
+            proj_parts[0].clone()
+        } else {
+            format!("({})", proj_parts.join(", "))
+        };
+        match f.kind {
+            EcsFetchKind::All => {
+                format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().map(|__entity| {proj}).collect::<Vec<_>>()")
+            }
+            EcsFetchKind::First | EcsFetchKind::Any => {
+                if f.is_optional {
+                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj})")
+                } else if self.ecs_query_throws {
+                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj}).ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from(\"no matching entity found\"))?")
+                } else {
+                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj}).expect(\"no matching entity found\")")
+                }
+            }
+            EcsFetchKind::Single => {
+                if f.is_optional {
+                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj})")
+                } else if self.ecs_query_throws {
+                    format!("{{ let __es = __world.queryEntities({with_vec}, {without_vec}); if __es.len() != 1 {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"expected single entity\")); }} let __entity = __es.into_iter().next().unwrap(); {proj} }}")
+                } else {
+                    format!("{{ let __es = __world.queryEntities({with_vec}, {without_vec}); assert_eq!(__es.len(), 1, \"query single: expected 1 matching entity\"); let __entity = __es.into_iter().next().unwrap(); {proj} }}")
+                }
+            }
+        }
+    }
+
+    fn try_emit_boring_ecs_method(&self, obj: &Expr, method: &str, args: &[Arg]) -> Option<String> {
+        let is_commands = matches!(&obj.kind, ExprKind::Var(n) if n == "commands")
+            || matches!(&obj.kind, ExprKind::Field(inner, f) if matches!(&inner.kind, ExprKind::Var(n) if n == "ecs") && f == "commands");
+        if is_commands && method == "spawn" {
+            let mut stmts = Vec::new();
+            stmts.push("let __e = __world.spawnEmpty();".to_string());
+            let mut comp_exprs: Vec<&Expr> = Vec::new();
+            for a in args {
+                if let ExprKind::Tuple(items) = &a.value.kind {
+                    for it in items {
+                        comp_exprs.push(it);
+                    }
+                } else {
+                    comp_exprs.push(&a.value);
+                }
+            }
+            for ce in comp_exprs {
+                let comp_name = match &ce.kind {
+                    ExprKind::Call(c, _) => match &c.kind {
+                        ExprKind::Var(n) => Some(n.clone()),
+                        ExprKind::Field(inner, _) => match &inner.kind {
+                            ExprKind::Var(n) => Some(n.clone()),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => self.resolve_expr_type(ce).and_then(|t| t.name().map(|s| s.to_string())),
+                };
+                let emitted = self.emit_expr(ce);
+                if let Some(cname) = comp_name {
+                    stmts.push(format!(
+                        "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new({emitted}) as Arc<dyn Component>));"
+                    ));
+                }
+            }
+            stmts.push("__e".to_string());
+            return Some(format!("{{ {} }}", stmts.join(" ")));
+        }
+        if method == "despawn" && args.is_empty() {
+            if matches!(&obj.kind, ExprKind::Var(n) if n == "ecs") {
+                return Some("__commands.despawn(&__entity)".to_string());
+            }
+            if let ExprKind::MethodCall(inner_obj, inner_m, inner_args) = &obj.kind {
+                if inner_m == "entity" && inner_args.len() == 1 && matches!(&inner_obj.kind, ExprKind::Var(n) if n == "commands") {
+                    let e_str = self.emit_expr(&inner_args[0].value);
+                    return Some(format!("__commands.despawn(&{e_str})"));
+                }
+            }
+        }
+        None
     }
 }
 

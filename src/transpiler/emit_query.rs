@@ -592,6 +592,10 @@ impl Transpiler {
     }
 
     pub(crate) fn emit_ecs_fn(&mut self, f: &FnDecl, self_type: Option<&str>) {
+        if self.config.ecs_backend == crate::transpiler::EcsBackend::Boring {
+            self.emit_boring_ecs_fn(f, self_type);
+            return;
+        }
         let fn_name = match (self_type, f.name.as_str()) {
             (Some(st), n) => format!("{}_{}", camel_to_snake(st), camel_to_snake(n)),
             (None, n) => camel_to_snake(n),
@@ -1308,5 +1312,259 @@ impl Transpiler {
         res_types.sort();
         self.ecs_context_resource_types = res_types;
         self.ecs_context_mut_resource_types = mut_res_types_set;
+    }
+
+    pub(crate) fn boring_ecs_where_vecs(
+        where_clause: &Option<QueryWhereClause>,
+        extra_with: &[String],
+    ) -> (String, String) {
+        let mut withs: Vec<String> = extra_with.iter().map(|s| format!("Arc::<str>::from(\"{s}\")")).collect();
+        let mut withouts: Vec<String> = Vec::new();
+        if let Some(clause) = where_clause {
+            for term in &clause.terms {
+                match term {
+                    QueryFilterTerm::With(t) | QueryFilterTerm::Added(t) | QueryFilterTerm::Changed(t) => {
+                        withs.push(format!("Arc::<str>::from(\"{t}\")"));
+                    }
+                    QueryFilterTerm::Without(t) => {
+                        withouts.push(format!("Arc::<str>::from(\"{t}\")"));
+                    }
+                }
+            }
+        }
+        (format!("&vec![{}]", withs.join(", ")), format!("&vec![{}]", withouts.join(", ")))
+    }
+
+    pub(crate) fn emit_boring_ecs_fn(&mut self, f: &FnDecl, self_type: Option<&str>) {
+        let fn_name = match (self_type, f.name.as_str()) {
+            (Some(st), n) => format!("{}_{}", camel_to_snake(st), camel_to_snake(n)),
+            (None, n) => camel_to_snake(n),
+        };
+        let fn_name = escape_rust_keyword(&fn_name);
+
+        let mut system_params = Vec::new();
+        let mut component_params = Vec::new();
+        for p in &f.params {
+            if self.is_bevy_system_param(p) {
+                system_params.push(p);
+            } else {
+                component_params.push(p);
+            }
+        }
+
+        let mut local_vars = std::collections::HashSet::new();
+        for p in &f.params {
+            local_vars.insert(p.name.clone());
+        }
+        crate::transpiler::helpers::collect_local_decl_names(&f.body, &mut local_vars);
+
+        let usage = scan_ambient_usage(
+            &f.body,
+            &self.ecs_resource_vars,
+            &self.ecs_resource_info,
+            &self.ecs_resource_mutating_methods,
+            &self.fn_mutable,
+            &self.fn_ecs_usage,
+            &local_vars,
+        );
+
+        let custom = scan_custom_ecs(&f.body);
+        let is_custom_query = !custom.fetches.is_empty() || !custom.for_loops.is_empty();
+        let is_per_entity = self_type.is_some()
+            || (!is_custom_query && (!component_params.is_empty() || f.ecs_where_clause.is_some()));
+
+        let ret_str = if f.throws {
+            " -> Result<(), Box<dyn std::error::Error + Send + Sync>>"
+        } else {
+            ""
+        };
+        self.line(&format!("pub fn {fn_name}(__world: &mut World){ret_str} {{"));
+        self.indent += 1;
+
+        let prev_in_ecs = self.in_ecs_query;
+        let prev_throws = self.ecs_query_throws;
+        let saved_locals = self.known_local_vars.clone();
+        let saved_var_struct_types = self.var_struct_types.clone();
+        let saved_var_struct_type = self.var_struct_type.clone();
+        self.in_ecs_query = true;
+        self.ecs_query_throws = f.throws;
+
+        self.line("let mut __commands = Commands::new();");
+        if usage.has_time {
+            self.line("let time: Time = __world.getResource(Arc::<str>::from(\"Time\")).and_then(|r| r.boring_as_any().downcast_ref::<Time>().cloned()).unwrap_or_default();");
+        }
+        if usage.has_input {
+            self.line("let input: ButtonInput = __world.getResource(Arc::<str>::from(\"ButtonInput\")).and_then(|r| r.boring_as_any().downcast_ref::<ButtonInput>().cloned()).unwrap_or_default();");
+        }
+
+        let mut bound_res_types: Vec<(String, String, bool)> = Vec::new();
+        let mut bound_res_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for p in &system_params {
+            let Some(ty) = &p.ty else { continue };
+            let Some(ty_name) = ty.name() else { continue };
+            if ty_name == "Commands" {
+                continue;
+            }
+            let is_mut = matches!(ty, Type::Mut(_))
+                || usage.mut_resources.contains(&p.name)
+                || usage.mut_resources.iter().any(|r| r == ty_name);
+            self.known_local_vars.insert(p.name.clone());
+            self.var_struct_types.insert(p.name.clone(), ty_name.to_string());
+            self.var_struct_type.insert(p.name.clone(), ty_name.to_string());
+            let mut_kw = if is_mut { "mut " } else { "" };
+            self.line(&format!(
+                "let {mut_kw}{pname}: {ty_name} = __world.getResource(Arc::<str>::from(\"{ty_name}\")).and_then(|r| r.boring_as_any().downcast_ref::<{ty_name}>().cloned()).unwrap_or_default();",
+                pname = p.name
+            ));
+            bound_res_names.insert(ty_name.to_string());
+            if is_mut {
+                bound_res_types.push((p.name.clone(), ty_name.to_string(), true));
+            }
+        }
+        for res_var in usage.resources.iter().chain(usage.mut_resources.iter()) {
+            let info = self.ecs_resource_info.get(res_var).cloned();
+            let rust_ty = info.as_ref().map(|i| i.rust_type.clone()).unwrap_or_else(|| res_var.clone());
+            if bound_res_names.contains(&rust_ty) {
+                continue;
+            }
+            let mut_kw = if usage.mut_resources.contains(res_var) { "mut " } else { "" };
+            let local_name = if let Some(ref i) = info {
+                if !i.is_type { format!("res_{}", res_var) } else { format!("res_{}", camel_to_snake(res_var)) }
+            } else {
+                format!("res_{}", camel_to_snake(res_var))
+            };
+            if !bound_res_types.iter().any(|(n, _, _)| n == &local_name) {
+                self.line(&format!(
+                    "let {mut_kw}{local_name}: {rust_ty} = __world.getResource(Arc::<str>::from(\"{rust_ty}\")).and_then(|r| r.boring_as_any().downcast_ref::<{rust_ty}>().cloned()).unwrap_or_default();",
+                ));
+                bound_res_names.insert(rust_ty.clone());
+                if usage.mut_resources.contains(res_var) {
+                    bound_res_types.push((local_name, rust_ty, true));
+                }
+            }
+        }
+
+        if is_per_entity {
+            let mut with_names = Vec::new();
+            if let Some(st) = self_type {
+                with_names.push(st.to_string());
+            }
+            for p in &component_params {
+                if let Some(ty) = &p.ty {
+                    if !matches!(ty, Type::Optional(_)) {
+                        if let Some(n) = ty.name() {
+                            if n != "Entity" {
+                                with_names.push(n.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            let (with_vec, without_vec) = Self::boring_ecs_where_vecs(&f.ecs_where_clause, &with_names);
+            self.line(&format!("let __entities = __world.queryEntities({with_vec}, {without_vec});"));
+            self.line("for __entity in __entities {");
+            self.indent += 1;
+
+            if let Some(st) = self_type {
+                let mut_kw = if !f.mutating { "" } else { "mut " };
+                self.line(&format!(
+                    "let {mut_kw}self_: {st} = __world.getComponent(&__entity, Arc::<str>::from(\"{st}\")).and_then(|c| c.boring_as_any().downcast_ref::<{st}>().cloned()).unwrap();",
+                ));
+                self.known_local_vars.insert("self_".to_string());
+                self.known_local_vars.insert("self".to_string());
+                self.var_struct_types.insert("self_".to_string(), st.to_string());
+                self.var_struct_types.insert("self".to_string(), st.to_string());
+                self.var_struct_type.insert("self_".to_string(), st.to_string());
+                self.var_struct_type.insert("self".to_string(), st.to_string());
+            }
+            for p in &component_params {
+                let Some(ty) = &p.ty else { continue };
+                let Some(ty_name) = ty.name() else { continue };
+                let is_opt = matches!(ty, Type::Optional(_));
+                let is_mut = matches!(ty, Type::Mut(_));
+                let mut_kw = if is_mut { "mut " } else { "" };
+                self.known_local_vars.insert(p.name.clone());
+                self.var_struct_types.insert(p.name.clone(), ty_name.to_string());
+                self.var_struct_type.insert(p.name.clone(), ty_name.to_string());
+                if ty_name == "Entity" {
+                    self.line(&format!("let {} = __entity.clone();", p.name));
+                } else if is_opt {
+                    self.line(&format!(
+                        "let {mut_kw}{}: Option<{ty_name}> = __world.getComponent(&__entity, Arc::<str>::from(\"{ty_name}\")).and_then(|c| c.boring_as_any().downcast_ref::<{ty_name}>().cloned());",
+                        p.name
+                    ));
+                } else {
+                    self.line(&format!(
+                        "let {mut_kw}{}: {ty_name} = __world.getComponent(&__entity, Arc::<str>::from(\"{ty_name}\")).and_then(|c| c.boring_as_any().downcast_ref::<{ty_name}>().cloned()).unwrap();",
+                        p.name
+                    ));
+                }
+            }
+
+            let mut body = f.body.clone();
+            if self_type.is_some() {
+                let mut on_stmt = |_s: &mut Stmt| {};
+                let mut on_expr = |e: &mut Expr| {
+                    if let ExprKind::Var(v) = &mut e.kind {
+                        if v == "self" {
+                            *v = "self_".to_string();
+                        }
+                    }
+                };
+                Walker { expr: &mut on_expr, stmt: &mut on_stmt }.stmts(&mut body);
+            }
+
+            for stmt in &body {
+                self.emit_stmt(stmt, false);
+            }
+
+            if let Some(st) = self_type {
+                if f.mutating {
+                    self.line(&format!(
+                        "__world.insertComponent(&__entity, Arc::<str>::from(\"{st}\"), (Arc::new(self_.clone()) as Arc<dyn Component>));",
+                    ));
+                }
+            }
+            for p in &component_params {
+                if let Some(ty) = &p.ty {
+                    if matches!(ty, Type::Mut(_)) {
+                        if let Some(ty_name) = ty.name() {
+                            if ty_name != "Entity" {
+                                self.line(&format!(
+                                    "__world.insertComponent(&__entity, Arc::<str>::from(\"{ty_name}\"), (Arc::new({}.clone()) as Arc<dyn Component>));",
+                                    p.name
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.indent -= 1;
+            self.line("}");
+        } else {
+            for stmt in &f.body {
+                self.emit_stmt(stmt, false);
+            }
+        }
+
+        for (local_name, rust_ty, _) in &bound_res_types {
+            self.line(&format!(
+                "__world.insertResource(Arc::<str>::from(\"{rust_ty}\"), (Arc::new({local_name}.clone()) as Arc<dyn Resource>));",
+            ));
+        }
+        self.line("__commands.apply(__world);");
+        if f.throws {
+            self.line("Ok(())");
+        }
+
+        self.in_ecs_query = prev_in_ecs;
+        self.ecs_query_throws = prev_throws;
+        self.known_local_vars = saved_locals;
+        self.var_struct_types = saved_var_struct_types;
+        self.var_struct_type = saved_var_struct_type;
+
+        self.indent -= 1;
+        self.line("}");
     }
 }

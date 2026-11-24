@@ -1,0 +1,862 @@
+// Copyright (C) 2026 Mickaël LANOË
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// This file is part of Boring.
+// Boring is free software: you can redistribute it and/or modify it
+// under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// See the LICENSE file at the project root for the full text.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::ast::*;
+use crate::ast_walk::Walker;
+use super::{err, make_object, Env, EnvRef, Eval, Interpreter, RuntimeError, Signal, Value};
+
+/// Sentinel ObjectInner type_name for ambient `commands` handle in ECS systems.
+pub(crate) const ECS_COMMANDS_TYPE: &str = "__BoringEcsCommands";
+/// Sentinel ObjectInner type_name for `commands.entity(e)` handle.
+pub(crate) const ECS_ENTITY_COMMANDS_TYPE: &str = "__BoringEcsEntityCommands";
+/// Sentinel ObjectInner type_name for ambient `ecs` namespace handle (`ecs.time`, `ecs.entity`, `ecs.commands`, `ecs.resource`).
+pub(crate) const ECS_NS_TYPE: &str = "__BoringEcsNs";
+/// Sentinel ObjectInner type_name for ambient `resource` namespace handle (`resource.score`).
+pub(crate) const ECS_RESOURCE_NS_TYPE: &str = "__BoringEcsResourceNs";
+
+#[derive(Debug, Clone, Default)]
+pub struct EcsState {
+    pub next_id: usize,
+    pub tick: i64,
+    pub generations: Vec<i64>,
+    pub alive: Vec<bool>,
+    /// Per-entity map of component type name -> Value (Value::Object for structs so mutations are shared).
+    pub components: Vec<HashMap<String, Value>>,
+    pub added_ticks: Vec<HashMap<String, i64>>,
+    pub changed_ticks: Vec<HashMap<String, i64>>,
+    pub free_ids: Vec<usize>,
+    /// Resources keyed by type name or variable name.
+    pub resources: HashMap<String, Value>,
+    /// Maps `@resource` variable name (e.g. "score") to its resource key if different.
+    pub resource_var_names: HashSet<String>,
+    pub pending_despawns: Vec<usize>,
+    pub current_entity: Option<(i64, i64)>,
+    pub time_delta: f64,
+    pub time_elapsed: f64,
+    pub held_keys: HashSet<String>,
+    pub just_pressed_keys: HashSet<String>,
+    pub just_released_keys: HashSet<String>,
+    pub active: bool,
+}
+
+impl EcsState {
+    pub fn new() -> Self {
+        Self {
+            tick: 1,
+            time_delta: 0.016,
+            ..Default::default()
+        }
+    }
+
+    pub fn spawn_entity(&mut self, comps: Vec<(String, Value)>) -> Value {
+        let idx = if let Some(free) = self.free_ids.pop() {
+            self.alive[free] = true;
+            self.components[free].clear();
+            self.added_ticks[free].clear();
+            self.changed_ticks[free].clear();
+            free
+        } else {
+            let idx = self.next_id;
+            self.next_id += 1;
+            self.generations.push(0);
+            self.alive.push(true);
+            self.components.push(HashMap::new());
+            self.added_ticks.push(HashMap::new());
+            self.changed_ticks.push(HashMap::new());
+            idx
+        };
+        for (ty, val) in comps {
+            self.components[idx].insert(ty.clone(), val);
+            self.added_ticks[idx].insert(ty.clone(), self.tick);
+            self.changed_ticks[idx].insert(ty, self.tick);
+        }
+        self.make_entity_value(idx)
+    }
+
+    pub fn make_entity_value(&self, idx: usize) -> Value {
+        let gen = self.generations.get(idx).copied().unwrap_or(0);
+        make_object(
+            "Entity".to_string(),
+            vec![
+                ("id".to_string(), Value::Int(idx as i64)),
+                ("generation".to_string(), Value::Int(gen)),
+            ],
+        )
+    }
+
+    pub fn is_alive(&self, idx: usize, gen: i64) -> bool {
+        idx < self.alive.len() && self.alive[idx] && self.generations[idx] == gen
+    }
+
+    pub fn despawn(&mut self, idx: usize) {
+        if idx < self.alive.len() && self.alive[idx] {
+            self.alive[idx] = false;
+            self.generations[idx] += 1;
+            self.components[idx].clear();
+            self.added_ticks[idx].clear();
+            self.changed_ticks[idx].clear();
+            self.free_ids.push(idx);
+        }
+    }
+
+    pub fn queue_despawn(&mut self, idx: usize) {
+        if !self.pending_despawns.contains(&idx) {
+            self.pending_despawns.push(idx);
+        }
+    }
+
+    pub fn apply_commands(&mut self) {
+        let despawns = std::mem::take(&mut self.pending_despawns);
+        for idx in despawns {
+            self.despawn(idx);
+        }
+    }
+
+    pub fn query_entities(
+        &self,
+        with_types: &[String],
+        without_types: &[String],
+        added_types: &[String],
+        changed_types: &[String],
+    ) -> Vec<usize> {
+        let mut out = Vec::new();
+        for idx in 0..self.alive.len() {
+            if !self.alive[idx] {
+                continue;
+            }
+            let comps = &self.components[idx];
+            if !with_types.iter().all(|t| comps.contains_key(t)) {
+                continue;
+            }
+            if without_types.iter().any(|t| comps.contains_key(t)) {
+                continue;
+            }
+            if !added_types
+                .iter()
+                .all(|t| self.added_ticks[idx].get(t).copied() == Some(self.tick))
+            {
+                continue;
+            }
+            if !changed_types
+                .iter()
+                .all(|t| self.changed_ticks[idx].get(t).copied() == Some(self.tick))
+            {
+                continue;
+            }
+            out.push(idx);
+        }
+        out
+    }
+
+    pub fn advance_tick(&mut self) {
+        self.tick += 1;
+        self.time_elapsed += self.time_delta;
+        self.just_pressed_keys.clear();
+        self.just_released_keys.clear();
+    }
+}
+
+pub(crate) fn extract_where_filters(
+    where_clause: &Option<QueryWhereClause>,
+    with_types: &mut Vec<String>,
+    without_types: &mut Vec<String>,
+    added_types: &mut Vec<String>,
+    changed_types: &mut Vec<String>,
+) {
+    if let Some(clause) = where_clause {
+        for term in &clause.terms {
+            match term {
+                QueryFilterTerm::With(t) => with_types.push(t.clone()),
+                QueryFilterTerm::Without(t) => without_types.push(t.clone()),
+                QueryFilterTerm::Added(t) => {
+                    with_types.push(t.clone());
+                    added_types.push(t.clone());
+                }
+                QueryFilterTerm::Changed(t) => {
+                    with_types.push(t.clone());
+                    changed_types.push(t.clone());
+                }
+            }
+        }
+    }
+}
+
+fn type_base_name(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Named(n) => Some(n.clone()),
+        Type::Mut(inner) | Type::Optional(inner) => type_base_name(inner),
+        _ => ty.name().map(|s| s.to_string()),
+    }
+}
+
+fn is_optional_type(ty: &Type) -> bool {
+    match ty {
+        Type::Optional(_) => true,
+        Type::Mut(inner) => is_optional_type(inner),
+        _ => false,
+    }
+}
+
+fn fn_uses_ecs(f: &FnDecl) -> bool {
+    if f.ecs_where_clause.is_some() {
+        return true;
+    }
+    if f.attrs.iter().any(|a| {
+        matches!(
+            a.name.to_ascii_lowercase().as_str(),
+            "schedule" | "startup" | "update" | "fixedupdate" | "fixed_update"
+                | "postupdate" | "post_update" | "observer" | "observe" | "after" | "before" | "chain"
+        )
+    }) {
+        return true;
+    }
+    let mut found_expr = false;
+    let mut found_stmt = false;
+    let mut on_expr = |e: &mut Expr| {
+        if matches!(e.kind, ExprKind::EcsFetch(_)) {
+            found_expr = true;
+        }
+    };
+    let mut on_stmt = |s: &mut Stmt| {
+        if let Stmt::For(for_stmt) = s {
+            if for_stmt.where_clause.is_some() || for_stmt.var_types.iter().any(|t| t.is_some()) {
+                found_stmt = true;
+            }
+        }
+    };
+    let mut body = f.body.clone();
+    Walker { expr: &mut on_expr, stmt: &mut on_stmt }.stmts(&mut body);
+    found_expr || found_stmt
+}
+
+pub(crate) fn program_uses_ecs_interp(program: &Program) -> bool {
+    fn items_use(items: &[Item]) -> bool {
+        items.iter().any(|item| match item {
+            Item::Struct(s) => {
+                s.is_component || s.is_resource || s.is_game || s.methods.iter().any(fn_uses_ecs)
+            }
+            Item::Let(l) => l.is_resource,
+            Item::Fn(f) => fn_uses_ecs(f),
+            Item::Use(u) => u.path.first().map(|s| s == "ecs").unwrap_or(false),
+            Item::Mod(m) => items_use(&m.items),
+            _ => false,
+        })
+    }
+    items_use(&program.items)
+}
+
+fn value_component_type_name(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(o) => Some(o.borrow().type_name.clone()),
+        _ => None,
+    }
+}
+
+fn flatten_spawn_arg(val: Value, out: &mut Vec<(String, Value)>) {
+    match val {
+        Value::Tuple(items) => {
+            for item in items {
+                flatten_spawn_arg(item, out);
+            }
+        }
+        other => {
+            if let Some(ty) = value_component_type_name(&other) {
+                out.push((ty, other));
+            }
+        }
+    }
+}
+
+impl Interpreter {
+    pub(crate) fn load_boring_ecs_stdlib(&mut self) -> Result<(), RuntimeError> {
+        let Some(src) = crate::stdlib_embed::lookup("ecs") else {
+            return Ok(());
+        };
+        let synth = crate::stdlib_embed::synthetic_path("ecs");
+        if self.loaded.contains(&synth) {
+            return Ok(());
+        }
+        self.loaded.insert(synth);
+        let tokens = crate::lexer::lex_all(src).map_err(|es| RuntimeError {
+            message: format!("lex error in stdlib/ecs.br: {:?}", es.first()),
+            line: 0, col: 0, len: 0, file: None,
+        })?;
+        let prog = crate::parser::parse(tokens).map_err(|e| RuntimeError {
+            message: format!("parse error in stdlib/ecs.br: {}", e.msg()),
+            line: 0, col: 0, len: 0, file: None,
+        })?;
+        for item in &prog.items {
+            if let Err(Signal::Error(e)) = self.exec_item(item, Rc::clone(&self.global)) {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn init_ecs_resources(&mut self, program: &Program) {
+        self.ecs.active = true;
+        // Ensure Time and ButtonInput resources exist
+        if !self.ecs.resources.contains_key("Time") {
+            let time_val = make_object(
+                "Time".to_string(),
+                vec![
+                    ("delta".to_string(), Value::Float64(self.ecs.time_delta)),
+                    ("elapsed".to_string(), Value::Float64(self.ecs.time_elapsed)),
+                ],
+            );
+            self.ecs.resources.insert("Time".to_string(), time_val.clone());
+            self.ecs.resources.insert("time".to_string(), time_val);
+        }
+        if !self.ecs.resources.contains_key("ButtonInput") {
+            let input_val = make_object(
+                "ButtonInput".to_string(),
+                vec![
+                    ("held".to_string(), Value::Set(Vec::new())),
+                    ("just_pressed".to_string(), Value::Set(Vec::new())),
+                    ("just_released".to_string(), Value::Set(Vec::new())),
+                ],
+            );
+            self.ecs.resources.insert("ButtonInput".to_string(), input_val.clone());
+            self.ecs.resources.insert("input".to_string(), input_val);
+        }
+
+        for item in &program.items {
+            match item {
+                Item::Struct(s) if s.is_resource || s.is_game => {
+                    if !self.ecs.resources.contains_key(&s.name) {
+                        if let Ok(val) = self.instantiate_default_struct(s) {
+                            self.ecs.resources.insert(s.name.clone(), val.clone());
+                            let lower = s.name.to_ascii_lowercase();
+                            self.ecs.resources.insert(lower, val);
+                        }
+                    }
+                }
+                Item::Let(l) if l.is_resource => {
+                    if let Some(val) = self.global.borrow().get(&l.name) {
+                        self.ecs.resources.insert(l.name.clone(), val);
+                        self.ecs.resource_var_names.insert(l.name.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn instantiate_default_struct(&mut self, s: &StructDecl) -> Result<Value, Signal> {
+        let mut fields = Vec::new();
+        for f in &s.fields {
+            let val = if let Some(def_expr) = &f.default {
+                self.eval_expr(def_expr, Rc::clone(&self.global))?
+            } else {
+                Value::Nil
+            };
+            fields.push((f.name.clone(), val));
+        }
+        Ok(make_object(s.name.clone(), fields))
+    }
+
+    fn sync_time_resource(&mut self) {
+        if let Some(Value::Object(o)) = self.ecs.resources.get("Time").cloned() {
+            let mut inner = o.borrow_mut();
+            for (k, v) in &mut inner.fields {
+                if k == "delta" {
+                    *v = Value::Float64(self.ecs.time_delta);
+                } else if k == "elapsed" {
+                    *v = Value::Float64(self.ecs.time_elapsed);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn eval_ecs_fetch(&mut self, f: &EcsFetchExpr, _env: EnvRef, line: usize) -> Eval {
+        let mut with_types = Vec::new();
+        let mut without_types = Vec::new();
+        let mut added_types = Vec::new();
+        let mut changed_types = Vec::new();
+
+        for comp in &f.components {
+            if !comp.is_option {
+                if let Some(name) = type_base_name(&comp.ty) {
+                    if name != "Entity" {
+                        with_types.push(name);
+                    }
+                }
+            }
+        }
+        extract_where_filters(
+            &f.where_clause,
+            &mut with_types,
+            &mut without_types,
+            &mut added_types,
+            &mut changed_types,
+        );
+
+        let matching = self.ecs.query_entities(&with_types, &without_types, &added_types, &changed_types);
+
+        if f.kind == EcsFetchKind::Any && f.components.is_empty() {
+            return Ok(Value::Bool(!matching.is_empty()));
+        }
+
+        let mut projected = Vec::new();
+        for idx in matching {
+            if f.components.len() == 1 {
+                let c = &f.components[0];
+                let val = self.project_fetch_component(idx, c);
+                projected.push(val);
+            } else {
+                let mut tuple = Vec::new();
+                for c in &f.components {
+                    tuple.push(self.project_fetch_component(idx, c));
+                }
+                projected.push(Value::Tuple(tuple));
+            }
+            if matches!(f.kind, EcsFetchKind::First | EcsFetchKind::Any) {
+                break;
+            }
+            if f.kind == EcsFetchKind::Single && projected.len() > 1 {
+                return Err(err("query single: expected at most one matching entity, found multiple", line));
+            }
+        }
+
+        match f.kind {
+            EcsFetchKind::All => Ok(Value::Array(Rc::new(projected))),
+            EcsFetchKind::First | EcsFetchKind::Any => {
+                if let Some(first) = projected.into_iter().next() {
+                    Ok(first)
+                } else if f.is_optional {
+                    Ok(Value::Nil)
+                } else {
+                    Err(err("query first: no matching entity found", line))
+                }
+            }
+            EcsFetchKind::Single => {
+                if projected.len() == 1 {
+                    Ok(projected.swap_remove(0))
+                } else if projected.is_empty() {
+                    if f.is_optional {
+                        Ok(Value::Nil)
+                    } else {
+                        Err(err("query single: no matching entity found", line))
+                    }
+                } else {
+                    Err(err("query single: expected at most one matching entity, found multiple", line))
+                }
+            }
+        }
+    }
+
+    fn project_fetch_component(&self, idx: usize, comp: &EcsFetchComponent) -> Value {
+        let Some(name) = type_base_name(&comp.ty) else {
+            return Value::Nil;
+        };
+        if name == "Entity" {
+            return self.ecs.make_entity_value(idx);
+        }
+        match self.ecs.components[idx].get(&name) {
+            Some(v) => v.clone(),
+            None => Value::Nil,
+        }
+    }
+
+    pub(crate) fn exec_ecs_for(&mut self, s: &ForStmt, env: EnvRef) -> Result<(), Signal> {
+        let mut with_types = Vec::new();
+        let mut without_types = Vec::new();
+        let mut added_types = Vec::new();
+        let mut changed_types = Vec::new();
+
+        for ty_opt in &s.var_types {
+            if let Some(ty) = ty_opt {
+                if !is_optional_type(ty) {
+                    if let Some(name) = type_base_name(ty) {
+                        if name != "Entity" {
+                            with_types.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        extract_where_filters(
+            &s.where_clause,
+            &mut with_types,
+            &mut without_types,
+            &mut added_types,
+            &mut changed_types,
+        );
+
+        let matching = self.ecs.query_entities(&with_types, &without_types, &added_types, &changed_types);
+        let prev_entity = self.ecs.current_entity;
+
+        for idx in matching {
+            let gen = self.ecs.generations[idx];
+            self.ecs.current_entity = Some((idx as i64, gen));
+            let child = Env::child(Rc::clone(&env));
+            child.borrow_mut().define("entity", self.ecs.make_entity_value(idx));
+
+            for (var, ty_opt) in s.vars.iter().zip(s.var_types.iter()) {
+                let val = if let Some(ty) = ty_opt {
+                    match type_base_name(ty).as_deref() {
+                        Some("Entity") => self.ecs.make_entity_value(idx),
+                        Some(name) => self.ecs.components[idx].get(name).cloned().unwrap_or(Value::Nil),
+                        None => Value::Nil,
+                    }
+                } else {
+                    self.ecs.make_entity_value(idx)
+                };
+                child.borrow_mut().define_mut(var, val);
+                if ty_opt.as_ref().map(|t| matches!(t, Type::Mut(_))).unwrap_or(false) {
+                    child.borrow_mut().mark_content_mutable(var);
+                }
+            }
+
+            match self.exec_block(&s.body, child) {
+                Ok(()) | Err(Signal::Continue) => {}
+                Err(Signal::Break(_)) => break,
+                Err(e) => {
+                    self.ecs.current_entity = prev_entity;
+                    return Err(e);
+                }
+            }
+        }
+
+        self.ecs.current_entity = prev_entity;
+        Ok(())
+    }
+
+    fn bind_ecs_ambient_env(&self, env: &EnvRef) {
+        let mut e = env.borrow_mut();
+        e.define_mut("commands", make_object(ECS_COMMANDS_TYPE.to_string(), Vec::new()));
+        e.mark_content_mutable("commands");
+        e.define("ecs", make_object(ECS_NS_TYPE.to_string(), Vec::new()));
+        e.define("resource", make_object(ECS_RESOURCE_NS_TYPE.to_string(), Vec::new()));
+        if let Some(t) = self.ecs.resources.get("Time") {
+            e.define("time", t.clone());
+        }
+        if let Some(inp) = self.ecs.resources.get("ButtonInput") {
+            e.define("input", inp.clone());
+        }
+        for (name, val) in &self.ecs.resources {
+            e.define_mut(name, val.clone());
+            e.mark_content_mutable(name);
+        }
+        if let Some((id, gen)) = self.ecs.current_entity {
+            e.define(
+                "entity",
+                make_object(
+                    "Entity".to_string(),
+                    vec![
+                        ("id".to_string(), Value::Int(id)),
+                        ("generation".to_string(), Value::Int(gen)),
+                    ],
+                ),
+            );
+        }
+    }
+
+    pub(crate) fn run_ecs_game_loop(&mut self, program: &Program) -> Result<(), RuntimeError> {
+        let mut startup: Vec<(Option<String>, FnDecl)> = Vec::new();
+        let mut fixed_update: Vec<(Option<String>, FnDecl)> = Vec::new();
+        let mut update: Vec<(Option<String>, FnDecl)> = Vec::new();
+        let mut post_update: Vec<(Option<String>, FnDecl)> = Vec::new();
+
+        for item in &program.items {
+            match item {
+                Item::Struct(s) => {
+                    for m in &s.methods {
+                        if fn_uses_ecs(m) {
+                            classify_system(Some(s.name.clone()), m.clone(), &mut startup, &mut fixed_update, &mut update, &mut post_update);
+                        }
+                    }
+                }
+                Item::Fn(f) if fn_uses_ecs(f) => {
+                    classify_system(None, f.clone(), &mut startup, &mut fixed_update, &mut update, &mut post_update);
+                }
+                _ => {}
+            }
+        }
+
+        let max_frames: usize = std::env::var("BORING_ECS_FRAMES")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1);
+
+        for (comp, f) in &startup {
+            self.run_ecs_system(comp.as_deref(), f)?;
+        }
+
+        for _ in 0..max_frames {
+            self.sync_time_resource();
+            for (comp, f) in &fixed_update {
+                self.run_ecs_system(comp.as_deref(), f)?;
+            }
+            for (comp, f) in &update {
+                self.run_ecs_system(comp.as_deref(), f)?;
+            }
+            for (comp, f) in &post_update {
+                self.run_ecs_system(comp.as_deref(), f)?;
+            }
+            self.ecs.advance_tick();
+        }
+
+        Ok(())
+    }
+
+    fn run_ecs_system(&mut self, owner_comp: Option<&str>, f: &FnDecl) -> Result<(), RuntimeError> {
+        let has_inline_queries = fn_has_inline_query_or_for(&f.body);
+        let mut comp_params: Vec<(String, String, bool)> = Vec::new();
+        let mut res_params: Vec<(String, String)> = Vec::new();
+
+        for p in &f.params {
+            if let Some(ty) = &p.ty {
+                if let Some(ty_name) = type_base_name(ty) {
+                    if matches!(ty_name.as_str(), "Commands" | "Time" | "ButtonInput" | "TextUiWriter")
+                        || self.ecs.resources.contains_key(&ty_name)
+                    {
+                        res_params.push((p.name.clone(), ty_name));
+                    } else if ty_name != "Entity" {
+                        comp_params.push((p.name.clone(), ty_name, is_optional_type(ty)));
+                    }
+                }
+            }
+        }
+
+        let is_per_entity = owner_comp.is_some()
+            || (!has_inline_queries && (!comp_params.is_empty() || f.ecs_where_clause.is_some()));
+
+        if !is_per_entity {
+            let child = Env::child(Rc::clone(&self.global));
+            self.bind_ecs_ambient_env(&child);
+            for (pname, rname) in &res_params {
+                if rname == "Commands" {
+                    child.borrow_mut().define_mut(pname, make_object(ECS_COMMANDS_TYPE.to_string(), Vec::new()));
+                    child.borrow_mut().mark_content_mutable(pname);
+                } else if let Some(val) = self.ecs.resources.get(rname) {
+                    child.borrow_mut().define_mut(pname, val.clone());
+                    child.borrow_mut().mark_content_mutable(pname);
+                }
+            }
+            self.exec_system_body(&f.body, child)?;
+            self.ecs.apply_commands();
+            return Ok(());
+        }
+
+        let mut with_types = Vec::new();
+        let mut without_types = Vec::new();
+        let mut added_types = Vec::new();
+        let mut changed_types = Vec::new();
+        if let Some(oc) = owner_comp {
+            with_types.push(oc.to_string());
+        }
+        for (_, tname, opt) in &comp_params {
+            if !opt {
+                with_types.push(tname.clone());
+            }
+        }
+        extract_where_filters(
+            &f.ecs_where_clause,
+            &mut with_types,
+            &mut without_types,
+            &mut added_types,
+            &mut changed_types,
+        );
+
+        let matching = self.ecs.query_entities(&with_types, &without_types, &added_types, &changed_types);
+        let prev_entity = self.ecs.current_entity;
+
+        for idx in matching {
+            let gen = self.ecs.generations[idx];
+            self.ecs.current_entity = Some((idx as i64, gen));
+            let child = Env::child(Rc::clone(&self.global));
+            self.bind_ecs_ambient_env(&child);
+
+            if let Some(oc) = owner_comp {
+                if let Some(self_val) = self.ecs.components[idx].get(oc) {
+                    child.borrow_mut().define_mut("self", self_val.clone());
+                    child.borrow_mut().mark_content_mutable("self");
+                }
+            }
+            for (pname, tname, _) in &comp_params {
+                let val = self.ecs.components[idx].get(tname).cloned().unwrap_or(Value::Nil);
+                child.borrow_mut().define_mut(pname, val);
+                child.borrow_mut().mark_content_mutable(pname);
+            }
+            for (pname, rname) in &res_params {
+                if let Some(val) = self.ecs.resources.get(rname) {
+                    child.borrow_mut().define_mut(pname, val.clone());
+                    child.borrow_mut().mark_content_mutable(pname);
+                }
+            }
+
+            self.exec_system_body(&f.body, child)?;
+        }
+
+        self.ecs.current_entity = prev_entity;
+        self.ecs.apply_commands();
+        Ok(())
+    }
+
+    fn exec_system_body(&mut self, body: &[Stmt], env: EnvRef) -> Result<(), RuntimeError> {
+        match self.exec_block(body, env) {
+            Ok(()) | Err(Signal::Return(_)) => Ok(()),
+            Err(Signal::Error(e)) => Err(e),
+            Err(Signal::Exception(v)) => Err(RuntimeError {
+                message: format!("unhandled exception in ECS system: {}", v),
+                line: 0, col: 0, len: 0, file: None,
+            }),
+            Err(_) => Ok(()),
+        }
+    }
+
+    pub(crate) fn handle_ecs_commands_method(
+        &mut self,
+        method: &str,
+        args: &[Value],
+        line: usize,
+    ) -> Option<Eval> {
+        match method {
+            "spawn" => {
+                let mut comps = Vec::new();
+                for arg in args {
+                    flatten_spawn_arg(arg.clone(), &mut comps);
+                }
+                let entity_val = self.ecs.spawn_entity(comps);
+                let eid = match &entity_val {
+                    Value::Object(o) => o.borrow().fields.first().and_then(|(_, v)| match v {
+                        Value::Int(i) => Some(*i),
+                        _ => None,
+                    }).unwrap_or(0),
+                    _ => 0,
+                };
+                Some(Ok(make_object(
+                    ECS_ENTITY_COMMANDS_TYPE.to_string(),
+                    vec![("id".to_string(), Value::Int(eid))],
+                )))
+            }
+            "spawn_empty" | "spawnEmpty" => {
+                let entity_val = self.ecs.spawn_entity(Vec::new());
+                let eid = match &entity_val {
+                    Value::Object(o) => o.borrow().fields.first().and_then(|(_, v)| match v {
+                        Value::Int(i) => Some(*i),
+                        _ => None,
+                    }).unwrap_or(0),
+                    _ => 0,
+                };
+                Some(Ok(make_object(
+                    ECS_ENTITY_COMMANDS_TYPE.to_string(),
+                    vec![("id".to_string(), Value::Int(eid))],
+                )))
+            }
+            "entity" => {
+                let eid = match args.first() {
+                    Some(Value::Object(o)) => o.borrow().fields.iter().find(|(k, _)| k == "id").and_then(|(_, v)| match v {
+                        Value::Int(i) => Some(*i),
+                        _ => None,
+                    }).unwrap_or(0),
+                    Some(Value::Int(i)) => *i,
+                    _ => return Some(Err(err("commands.entity() expects an Entity", line))),
+                };
+                Some(Ok(make_object(
+                    ECS_ENTITY_COMMANDS_TYPE.to_string(),
+                    vec![("id".to_string(), Value::Int(eid))],
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn handle_ecs_entity_commands_method(
+        &mut self,
+        entity_id: i64,
+        method: &str,
+        args: &[Value],
+    ) -> Option<Eval> {
+        let idx = entity_id.max(0) as usize;
+        match method {
+            "despawn" => {
+                self.ecs.queue_despawn(idx);
+                Some(Ok(Value::Void))
+            }
+            "insert" => {
+                let mut comps = Vec::new();
+                for arg in args {
+                    flatten_spawn_arg(arg.clone(), &mut comps);
+                }
+                if idx < self.ecs.alive.len() && self.ecs.alive[idx] {
+                    for (ty, val) in comps {
+                        self.ecs.components[idx].insert(ty.clone(), val);
+                        self.ecs.changed_ticks[idx].insert(ty, self.ecs.tick);
+                    }
+                }
+                Some(Ok(Value::Void))
+            }
+            "id" => Some(Ok(self.ecs.make_entity_value(idx))),
+            _ => None,
+        }
+    }
+}
+
+fn fn_has_inline_query_or_for(body: &[Stmt]) -> bool {
+    let mut found_expr = false;
+    let mut found_stmt = false;
+    let mut on_expr = |e: &mut Expr| {
+        if matches!(e.kind, ExprKind::EcsFetch(_)) {
+            found_expr = true;
+        }
+    };
+    let mut on_stmt = |s: &mut Stmt| {
+        if let Stmt::For(for_stmt) = s {
+            if for_stmt.where_clause.is_some() || for_stmt.var_types.iter().any(|t| t.is_some()) {
+                found_stmt = true;
+            }
+        }
+    };
+    let mut cloned = body.to_vec();
+    Walker { expr: &mut on_expr, stmt: &mut on_stmt }.stmts(&mut cloned);
+    found_expr || found_stmt
+}
+
+fn classify_system(
+    comp: Option<String>,
+    f: FnDecl,
+    startup: &mut Vec<(Option<String>, FnDecl)>,
+    fixed_update: &mut Vec<(Option<String>, FnDecl)>,
+    update: &mut Vec<(Option<String>, FnDecl)>,
+    post_update: &mut Vec<(Option<String>, FnDecl)>,
+) {
+    let is_startup = f.attrs.iter().any(|a| {
+        a.name.eq_ignore_ascii_case("startup")
+            || (a.name.eq_ignore_ascii_case("schedule") && a.args.iter().any(|x| x.eq_ignore_ascii_case("startup")))
+    });
+    let is_fixed = f.attrs.iter().any(|a| {
+        a.name.eq_ignore_ascii_case("fixedupdate")
+            || a.name.eq_ignore_ascii_case("fixed_update")
+            || (a.name.eq_ignore_ascii_case("schedule")
+                && a.args.iter().any(|x| x.eq_ignore_ascii_case("fixedupdate") || x.eq_ignore_ascii_case("fixed_update")))
+    });
+    let is_post = f.attrs.iter().any(|a| {
+        a.name.eq_ignore_ascii_case("postupdate")
+            || a.name.eq_ignore_ascii_case("post_update")
+            || (a.name.eq_ignore_ascii_case("schedule")
+                && a.args.iter().any(|x| x.eq_ignore_ascii_case("postupdate") || x.eq_ignore_ascii_case("post_update")))
+    });
+    if is_startup {
+        startup.push((comp, f));
+    } else if is_fixed {
+        fixed_update.push((comp, f));
+    } else if is_post {
+        post_update.push((comp, f));
+    } else {
+        update.push((comp, f));
+    }
+}

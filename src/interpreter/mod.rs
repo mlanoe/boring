@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use crate::ast::*;
 
+pub(crate) mod ecs;
 pub(crate) mod exec;
 pub(crate) mod eval_expr;
 pub(crate) mod fixed_ops;
@@ -2797,6 +2798,10 @@ pub struct Interpreter {
     /// against it), computes and caches; every later call, from anywhere, gets
     /// the cached `Value` back, cloned. See `call_fn`'s own check.
     pub(crate) singleton_cache: HashMap<String, Value>,
+    /// Selected ECS backend (`None` = auto/Boring in interpreter; `Some(Bevy)` = reject ECS in interpreter).
+    pub ecs_backend: Option<crate::transpiler::EcsBackend>,
+    /// Live in-memory ECS world for Boring ECS execution in the interpreter.
+    pub(crate) ecs: ecs::EcsState,
 }
 
 /// Maximum user-function call nesting depth before `call_fn`/`call_closure`/
@@ -2925,6 +2930,8 @@ impl Interpreter {
             warp_scratch: None,
             call_depth: 0,
             singleton_cache: HashMap::new(),
+            ecs_backend: None,
+            ecs: ecs::EcsState::new(),
         }
     }
 
@@ -2980,6 +2987,8 @@ impl Interpreter {
             warp_scratch: None,
             call_depth: 0,
             singleton_cache: HashMap::new(),
+            ecs_backend: None,
+            ecs: ecs::EcsState::new(),
         }
     }
 
@@ -3123,6 +3132,17 @@ impl Interpreter {
             return Err(e);
         }
 
+        let uses_ecs = ecs::program_uses_ecs_interp(program);
+        if uses_ecs {
+            if self.ecs_backend == Some(crate::transpiler::EcsBackend::Bevy) {
+                return Err(RuntimeError {
+                    message: "--ecs bevy requires compiling with 'boring build'; use '--ecs boring' (or ecs = \"boring\" in boring.toml) to run ECS in the interpreter".to_string(),
+                    line: 0, col: 0, len: 0, file: None,
+                });
+            }
+            self.load_boring_ecs_stdlib()?;
+        }
+
         // Function declarations are module-scoped, not executable statements. Register
         // all free functions before evaluating top-level lets/statements so a module can
         // initialize a value by calling a function declared later in the same file. The
@@ -3145,6 +3165,10 @@ impl Interpreter {
                     _ => {}
                 }
             }
+        }
+
+        if uses_ecs {
+            self.init_ecs_resources(program);
         }
 
         // If a `main` function is defined, call it as the entry point.
@@ -3175,6 +3199,8 @@ impl Interpreter {
                     _ => {}
                 }
             }
+        } else if uses_ecs {
+            self.run_ecs_game_loop(program)?;
         }
 
         Ok(())

@@ -369,6 +369,64 @@ impl Transpiler {
         let saved_locals = self.known_local_vars.clone();
 
         if self.in_ecs_query && (s.where_clause.is_some() || s.var_types.iter().any(|t| t.is_some())) {
+            if self.config.ecs_backend == EcsBackend::Boring {
+                let mut with_names = Vec::new();
+                for ty_opt in &s.var_types {
+                    if let Some(ty) = ty_opt {
+                        if !matches!(ty, Type::Optional(_)) {
+                            if let Some(n) = ty.name() {
+                                if n != "Entity" {
+                                    with_names.push(n.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                let (with_vec, without_vec) = Self::boring_ecs_where_vecs(&s.where_clause, &with_names);
+                self.line(&format!("for __entity in __world.queryEntities({with_vec}, {without_vec}) {{"));
+                self.indent += 1;
+                let mut mut_writebacks: Vec<(String, String)> = Vec::new();
+                for (v, ty) in s.vars.iter().zip(s.var_types.iter()) {
+                    self.known_local_vars.insert(v.clone());
+                    if let Some(t) = ty {
+                        let is_opt = matches!(t, Type::Optional(_));
+                        let is_mut = matches!(t, Type::Mut(_));
+                        let mut_kw = if is_mut { "mut " } else { "" };
+                        if let Some(name) = t.name() {
+                            self.var_struct_types.insert(v.clone(), name.to_string());
+                            self.var_struct_type.insert(v.clone(), name.to_string());
+                            if name == "Entity" {
+                                self.line(&format!("let {v} = __entity.clone();"));
+                            } else if is_opt {
+                                self.line(&format!(
+                                    "let {mut_kw}{v}: Option<{name}> = __world.getComponent(&__entity, Arc::<str>::from(\"{name}\")).and_then(|c| c.boring_as_any().downcast_ref::<{name}>().cloned());"
+                                ));
+                            } else {
+                                self.line(&format!(
+                                    "let {mut_kw}{v}: {name} = __world.getComponent(&__entity, Arc::<str>::from(\"{name}\")).and_then(|c| c.boring_as_any().downcast_ref::<{name}>().cloned()).unwrap();"
+                                ));
+                            }
+                            if is_mut && name != "Entity" && !is_opt {
+                                mut_writebacks.push((v.clone(), name.to_string()));
+                            }
+                        }
+                    } else {
+                        self.line(&format!("let {v} = __entity.clone();"));
+                    }
+                }
+                for stmt in &s.body {
+                    self.emit_stmt(stmt, false);
+                }
+                for (v, name) in mut_writebacks {
+                    self.line(&format!(
+                        "__world.insertComponent(&__entity, Arc::<str>::from(\"{name}\"), (Arc::new({v}.clone()) as Arc<dyn Component>));"
+                    ));
+                }
+                self.indent -= 1;
+                self.line("}");
+                self.known_local_vars = saved_locals;
+                return;
+            }
             let query_name = self.ecs_for_query_params.borrow().get(&(s.line, s.col)).cloned().unwrap_or_else(|| "query".to_string());
             let any_mut = s.var_types.iter().any(|t| matches!(t, Some(Type::Mut(_))));
             let ref_str = if any_mut { "&mut " } else { "&" };

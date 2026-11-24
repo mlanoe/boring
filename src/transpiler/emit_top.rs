@@ -74,8 +74,16 @@ impl Transpiler {
                         },
                     };
                     let struct_name = format!("Res_{}", s.name);
-                    self.line("#[derive(bevy::prelude::Resource, Debug, Clone, PartialEq)]");
+                    if self.config.ecs_backend == EcsBackend::Bevy {
+                        self.line("#[derive(bevy::prelude::Resource, Debug, Clone, PartialEq)]");
+                    } else {
+                        self.line("#[derive(Debug, Clone, PartialEq)]");
+                    }
                     self.line(&format!("{}struct {}(pub {});", vis, struct_name, ty_s));
+                    if self.config.ecs_backend == EcsBackend::Boring {
+                        self.line(&format!("impl Resource for {} {{}}", struct_name));
+                        self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", struct_name));
+                    }
                     if let Some(val) = &s.value {
                         let val_s = self.emit_expr(val);
                         self.line(&format!("impl Default for {} {{", struct_name));
@@ -368,6 +376,9 @@ impl Transpiler {
             // `use super.*` emitted from inside a Boring `mod` that is being inlined into the
             // top-level file also has no meaning (there is no enclosing Rust module).
             if root == "super" {
+                return;
+            }
+            if self.config.ecs_backend == EcsBackend::Boring && root == "ecs" {
                 return;
             }
             // `use boring.<module>` — first-party stdlib, resolved against the embedded

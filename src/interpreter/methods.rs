@@ -4,6 +4,31 @@ use std::rc::Rc;
 
 impl Interpreter {
     pub(crate) fn call_method(&mut self, obj: Value, method: &str, args: Vec<Value>, line: usize, out_self: &mut Option<Value>) -> Eval {
+        if let Value::Object(o) = &obj {
+            let (ty, eid) = {
+                let inner = o.borrow();
+                let id = inner.fields.iter().find(|(k, _)| k == "id").and_then(|(_, v)| match v {
+                    Value::Int(i) => Some(*i),
+                    _ => None,
+                }).unwrap_or(0);
+                (inner.type_name.clone(), id)
+            };
+            if ty == crate::interpreter::ecs::ECS_COMMANDS_TYPE {
+                if let Some(res) = self.handle_ecs_commands_method(method, &args, line) {
+                    return res;
+                }
+            } else if ty == crate::interpreter::ecs::ECS_ENTITY_COMMANDS_TYPE {
+                if let Some(res) = self.handle_ecs_entity_commands_method(eid, method, &args) {
+                    return res;
+                }
+            } else if ty == crate::interpreter::ecs::ECS_NS_TYPE && method == "despawn" && args.is_empty() {
+                if let Some((id, _)) = self.ecs.current_entity {
+                    self.ecs.queue_despawn(id.max(0) as usize);
+                    return Ok(Value::Void);
+                }
+                return Err(err("ecs.despawn() called outside an entity query/system", line));
+            }
+        }
         if let Value::Fixed(raw, fmt) = &obj {
             if let Some(res) = Self::fixed_method(*raw, fmt, method, &args, line) {
                 return res;

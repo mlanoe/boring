@@ -351,7 +351,8 @@ impl Interpreter {
                 // In a `kernel:` context, a bare `k(block=N)` call returns a KernelHandle.
                 // The `exec_kernel_block` handler writes it back — suppress the must-use error.
                 let is_kernel_handle = matches!(val, Value::KernelHandle { .. });
-                if is_bare_call && !matches!(val, Value::Void | Value::Nil) && !(self.kernel_context && is_kernel_handle) {
+                let is_ecs_commands = matches!(&val, Value::Object(o) if o.borrow().type_name == crate::interpreter::ecs::ECS_ENTITY_COMMANDS_TYPE);
+                if is_bare_call && !matches!(val, Value::Void | Value::Nil) && !(self.kernel_context && is_kernel_handle) && !is_ecs_commands {
                     return Err(err(
                         "return value discarded — bind it with `let`, discard with `_ = f()`",
                         e.line,
@@ -711,6 +712,9 @@ impl Interpreter {
     }
 
     pub(crate) fn exec_for(&mut self, s: &ForStmt, env: EnvRef) -> Result<(), Signal> {
+        if s.where_clause.is_some() || s.var_types.iter().any(|t| t.is_some()) {
+            return self.exec_ecs_for(s, env);
+        }
         let iterable = self.eval_expr(&s.iterable, Rc::clone(&env))?;
         // Iterator protocol: Object with a `next()` method — call it in a loop.
         if let Value::Object(_) = &iterable {

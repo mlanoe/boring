@@ -1,0 +1,376 @@
+# Copyright (C) 2026 Mickaël LANOË
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of Boring.
+# Boring is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# See the LICENSE file at the project root for the full text.
+
+# Boring standard library — boring.ecs
+#
+# In-house ECS implementation written in pure Boring, usable both directly
+# via `use boring.ecs.*` and as the runtime backing for Boring's native ECS
+# syntax (`@component`, `@resource`, `@game`, `@schedule`, `query`,
+# `for ... where`, `commands`, `despawn()`, `time`, `input`) when
+# `ecs = "boring"` / `--ecs boring` is selected.
+
+# ── Core Marker Traits ────────────────────────────────────────────────────────
+
+pub trait Component:
+    pass
+
+pub trait Resource:
+    pass
+
+# ── Entity ────────────────────────────────────────────────────────────────────
+
+pub struct Entity:
+    pub int id = 0
+    pub int generation = 0
+
+    req int index():
+        id
+
+    req bool isSame(Entity other):
+        id == other.id and generation == other.generation
+
+# ── Math & Game Stub Types (for headless simulation) ──────────────────────────
+
+pub struct Vec2:
+    pub var float32 x = 0.0
+    pub var float32 y = 0.0
+
+    req Vec2 splat(float32 v):
+        Vec2(x = v, y = v)
+
+    req float32 length():
+        ((x as float) * (x as float) + (y as float) * (y as float)).sqrt() as float32
+
+    req Vec2 normalize():
+        let len = self.length()
+        if len == 0.0:
+            return Vec2(x = 0.0, y = 0.0)
+        Vec2(x = x / len, y = y / len)
+
+    req float32 dot(Vec2 other):
+        x * other.x + y * other.y
+
+    req Vec3 extend(float32 z):
+        Vec3(x = x, y = y, z = z)
+
+pub struct Vec3:
+    pub var float32 x = 0.0
+    pub var float32 y = 0.0
+    pub var float32 z = 0.0
+
+    req Vec3 splat(float32 v):
+        Vec3(x = v, y = v, z = v)
+
+    req Vec2 truncate():
+        Vec2(x = x, y = y)
+
+pub struct Color:
+    pub var float32 r = 1.0
+    pub var float32 g = 1.0
+    pub var float32 b = 1.0
+    pub var float32 a = 1.0
+
+    req Color srgb(float32 r, float32 g, float32 b):
+        Color(r = r, g = g, b = b, a = 1.0)
+
+    req Color srgba(float32 r, float32 g, float32 b, float32 a):
+        Color(r = r, g = g, b = b, a = a)
+
+    req Color white():
+        Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
+
+    req Color black():
+        Color(r = 0.0, g = 0.0, b = 0.0, a = 1.0)
+
+pub struct Transform as Component:
+    pub var mut Vec3 translation = Vec3(x = 0.0, y = 0.0, z = 0.0)
+    pub var mut Vec3 scale = Vec3(x = 1.0, y = 1.0, z = 1.0)
+
+    req Transform fromXyz(float32 x, float32 y, float32 z):
+        Transform(translation = Vec3(x = x, y = y, z = z), scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
+
+    req Transform from_xyz(float32 x, float32 y, float32 z):
+        Transform(translation = Vec3(x = x, y = y, z = z), scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
+
+    req Transform withScale(Vec3 s):
+        Transform(translation = translation, scale = s)
+
+    req Transform with_scale(Vec3 s):
+        Transform(translation = translation, scale = s)
+
+pub struct Sprite as Component:
+    pub var mut Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
+    pub var mut Vec2? custom_size = nil
+
+pub struct Camera2d as Component:
+    pass
+
+pub struct Camera2D as Component:
+    pass
+
+pub struct Camera3d as Component:
+    pass
+
+pub struct Camera3D as Component:
+    pass
+
+pub struct Visibility as Component:
+    pub var bool visible = true
+
+# ── Ambient Resources: Time & ButtonInput ─────────────────────────────────────
+
+pub struct Time as Resource:
+    pub var float delta = 0.016
+    pub var float elapsed = 0.0
+
+    req float deltaSecs():
+        delta
+
+    req float delta_secs():
+        delta
+
+    req float elapsedSecs():
+        elapsed
+
+    req float elapsed_secs():
+        elapsed
+
+    req float elapsedSecsF64():
+        elapsed
+
+    req float elapsed_secs_f64():
+        elapsed
+
+    def void advanceBy(float dt):
+        delta = dt
+        elapsed += dt
+
+pub struct ButtonInput as Resource:
+    var mut {string} held = {}
+    var mut {string} just_pressed = {}
+    var mut {string} just_released = {}
+
+    req bool pressed(string key):
+        held.contains(key)
+
+    req bool justPressed(string key):
+        just_pressed.contains(key)
+
+    req bool just_pressed(string key):
+        just_pressed.contains(key)
+
+    req bool justReleased(string key):
+        just_released.contains(key)
+
+    req bool just_released(string key):
+        just_released.contains(key)
+
+    def void press(string key):
+        if !held.contains(key):
+            just_pressed.insert(key)
+        held.insert(key)
+
+    def void release(string key):
+        if held.contains(key):
+            held.remove(key)
+            just_released.insert(key)
+
+    def void clearFrame():
+        just_pressed.clear()
+        just_released.clear()
+
+# ── ECS World ─────────────────────────────────────────────────────────────────
+
+pub struct World:
+    var int next_id = 0
+    var int tick = 1
+    var mut [int] generations = []
+    var mut [bool] alive = []
+    var mut [{string = Component'shared}] components = []
+    var mut [{string = int}] added_ticks = []
+    var mut [{string = int}] changed_ticks = []
+    var mut {string = Resource'shared} resources = {=}
+    var mut [int] free_ids = []
+
+    def Entity spawnEmpty():
+        if !free_ids.isEmpty():
+            let idx = free_ids[free_ids.count() - 1]
+            free_ids = free_ids.slice(0, free_ids.count() - 1)
+            let gen = generations[idx]
+            alive[idx] = true
+            components[idx] = {=}
+            added_ticks[idx] = {=}
+            changed_ticks[idx] = {=}
+            return Entity(id = idx, generation = gen)
+        let idx = next_id
+        next_id += 1
+        generations.push(0)
+        alive.push(true)
+        components.push({=})
+        added_ticks.push({=})
+        changed_ticks.push({=})
+        Entity(id = idx, generation = 0)
+
+    req bool isAlive(Entity e):
+        if e.id < 0 or e.id >= alive.count():
+            return false
+        alive[e.id] and generations[e.id] == e.generation
+
+    def void despawn(Entity e):
+        if !self.isAlive(e):
+            return
+        alive[e.id] = false
+        generations[e.id] += 1
+        components[e.id] = {=}
+        added_ticks[e.id] = {=}
+        changed_ticks[e.id] = {=}
+        free_ids.push(e.id)
+
+    def void insertComponent(Entity e, string type_name, Component'shared comp):
+        if !self.isAlive(e):
+            return
+        let already = components[e.id].contains(type_name)
+        components[e.id].insert(type_name, comp)
+        if !already:
+            added_ticks[e.id].insert(type_name, tick)
+        changed_ticks[e.id].insert(type_name, tick)
+
+    def void removeComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return
+        components[e.id].remove(type_name)
+        added_ticks[e.id].remove(type_name)
+        changed_ticks[e.id].remove(type_name)
+
+    req bool hasComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return false
+        components[e.id].contains(type_name)
+
+    req Component'shared? getComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return nil
+        components[e.id].get(type_name)
+
+    def void markChanged(Entity e, string type_name):
+        if !self.isAlive(e):
+            return
+        if components[e.id].contains(type_name):
+            changed_ticks[e.id].insert(type_name, tick)
+
+    req bool isAdded(Entity e, string type_name):
+        if !self.isAlive(e):
+            return false
+        match added_ticks[e.id].get(type_name):
+            Some(t): t == tick
+            None: false
+
+    req bool isChanged(Entity e, string type_name):
+        if !self.isAlive(e):
+            return false
+        match changed_ticks[e.id].get(type_name):
+            Some(t): t == tick
+            None: false
+
+    req [Entity] queryEntities([string] with_types, [string] without_types):
+        var mut [Entity] result = []
+        var int i = 0
+        while i < alive.count():
+            if alive[i]:
+                var bool ok = true
+                for t in with_types:
+                    if !components[i].contains(t):
+                        ok = false
+                        break
+                if ok:
+                    for t in without_types:
+                        if components[i].contains(t):
+                            ok = false
+                            break
+                if ok:
+                    result.push(Entity(id = i, generation = generations[i]))
+            i += 1
+        result
+
+    def void insertResource(string name, Resource'shared res):
+        resources.insert(name, res)
+
+    req Resource'shared? getResource(string name):
+        resources.get(name)
+
+    req bool hasResource(string name):
+        resources.contains(name)
+
+    def void advanceTick():
+        tick += 1
+
+    req int entityCount():
+        var int count = 0
+        for a in alive:
+            if a:
+                count += 1
+        count
+
+# ── Deferred Commands ─────────────────────────────────────────────────────────
+
+pub struct PendingInsert:
+    pub Entity entity
+    pub string type_name
+    pub Component'shared component
+
+pub struct PendingRemove:
+    pub Entity entity
+    pub string type_name
+
+pub struct Commands:
+    var mut [Entity] pending_despawns = []
+    var mut [PendingInsert] pending_inserts = []
+    var mut [PendingRemove] pending_removes = []
+
+    def void despawn(Entity e):
+        pending_despawns.push(e)
+
+    def void insert(Entity e, string type_name, Component'shared comp):
+        pending_inserts.push(PendingInsert(entity = e, type_name = type_name, component = comp))
+
+    def void remove(Entity e, string type_name):
+        pending_removes.push(PendingRemove(entity = e, type_name = type_name))
+
+    def void apply(mut World world):
+        for ins in pending_inserts:
+            world.insertComponent(ins.entity, ins.type_name, ins.component)
+        for rem in pending_removes:
+            world.removeComponent(rem.entity, rem.type_name)
+        for e in pending_despawns:
+            world.despawn(e)
+        pending_inserts = []
+        pending_removes = []
+        pending_despawns = []
+
+# ── Schedule & App ────────────────────────────────────────────────────────────
+
+pub enum Schedule:
+    Startup
+    FixedUpdate
+    Update
+    PostUpdate
+
+pub struct App:
+    pub var mut World world = World()
+    pub var bool startup_ran = false
+    pub var int max_frames = 1
+
+    def void beginFrame():
+        if !startup_ran:
+            startup_ran = true
+
+    def void endFrame():
+        world.advanceTick()

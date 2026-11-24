@@ -285,6 +285,8 @@ struct BoringToml {
     name:    String,
     version: String,
     main:    String,
+    /// Optional `[project]` `ecs = "bevy" | "boring"` backend selection.
+    ecs:     Option<transpiler::EcsBackend>,
     /// Raw `[dependencies]` lines (e.g. `bevy = { version = "0.19", default-features = false }`),
     /// copied verbatim into the generated Cargo.toml's own `[dependencies]` section — see
     /// `Self::parse`'s doc comment for why this stays text, not a real TOML value.
@@ -408,6 +410,7 @@ impl BoringToml {
         let mut name    = String::new();
         let mut version = "0.1.0".to_string();
         let mut main    = "main.br".to_string();
+        let mut ecs     = None;
         let mut dependencies = Vec::new();
         let mut external_tuple_structs = Vec::new();
         let mut external_const_fns = Vec::new();
@@ -536,10 +539,21 @@ impl BoringToml {
                 if let Some(v) = Self::extract_value(rest) { version = v; }
             } else if let Some(rest) = line.strip_prefix("main") {
                 if let Some(v) = Self::extract_value(rest) { main = v; }
+            } else if let Some(rest) = line.strip_prefix("ecs") {
+                if let Some(v) = Self::extract_value(rest) {
+                    match v.as_str() {
+                        "bevy" | "bevy_ecs" => ecs = Some(transpiler::EcsBackend::Bevy),
+                        "boring" => ecs = Some(transpiler::EcsBackend::Boring),
+                        other => {
+                            eprintln!("error: unknown ecs backend '{}' in boring.toml — expected \"bevy\" or \"boring\"", other);
+                            process::exit(1);
+                        }
+                    }
+                }
             }
         }
         BoringToml {
-            name, version, main, dependencies,
+            name, version, main, ecs, dependencies,
             external_tuple_structs, external_const_fns, external_optional_fields, external_types_includes,
             derive_traits, derive_includes, deps,
             external_fns, external_fns_includes, external_field_types,
@@ -1572,16 +1586,17 @@ fn load_toml_for_file(path: &str) -> Option<BoringToml> {
 }
 
 /// Config plus extra `[dependencies]` lines for a file-argument build.
-fn file_mode_config(path: &str, config: transpiler::TranspileConfig) -> (transpiler::TranspileConfig, Vec<String>) {
+fn file_mode_config(path: &str, config: transpiler::TranspileConfig, ecs_override: Option<transpiler::EcsBackend>) -> (transpiler::TranspileConfig, Vec<String>) {
     match load_toml_for_file(path) {
-        Some(toml) => (config_with_toml(config, &toml), toml.dependencies.clone()),
+        Some(toml) => (config_with_toml(config, &toml, ecs_override), toml.dependencies.clone()),
         None => (config, Vec::new()),
     }
 }
 
 /// Layers a project's transpile-affecting tables onto a CLI-derived config.
-fn config_with_toml(config: transpiler::TranspileConfig, toml: &BoringToml) -> transpiler::TranspileConfig {
+fn config_with_toml(config: transpiler::TranspileConfig, toml: &BoringToml, ecs_override: Option<transpiler::EcsBackend>) -> transpiler::TranspileConfig {
     transpiler::TranspileConfig {
+        ecs_backend: ecs_override.or(toml.ecs).unwrap_or(config.ecs_backend),
         external_tuple_structs: toml.external_tuple_structs.clone(),
         external_const_fns: toml.external_const_fns.clone(),
         external_optional_fields: toml.external_optional_fields.clone(),
@@ -1691,11 +1706,12 @@ fn main() {
     }
 }
 
-/// Parse `boring run [--gpu <profile>] [file.br]` flags.
-/// Returns (gpu_profile_name, target, file_path).
-fn parse_run_flags(args: &[String]) -> (Option<String>, Option<String>, Option<&str>) {
+/// Parse `boring run [--gpu <profile>] [--ecs <bevy|boring>] [file.br]` flags.
+/// Returns (gpu_profile_name, target, ecs_override, file_path).
+fn parse_run_flags(args: &[String]) -> (Option<String>, Option<String>, Option<transpiler::EcsBackend>, Option<&str>) {
     let mut gpu: Option<String> = None;
     let mut target: Option<String> = None;
+    let mut ecs: Option<transpiler::EcsBackend> = None;
     let mut file: Option<&str>  = None;
     let mut i = 0;
     while i < args.len() {
@@ -1744,6 +1760,21 @@ fn parse_run_flags(args: &[String]) -> (Option<String>, Option<String>, Option<&
                     process::exit(1);
                 }
             }
+            "--ecs" => {
+                i += 1;
+                match args.get(i).map(|s| s.as_str()) {
+                    Some("bevy") | Some("bevy_ecs") => ecs = Some(transpiler::EcsBackend::Bevy),
+                    Some("boring") => ecs = Some(transpiler::EcsBackend::Boring),
+                    Some(other) => {
+                        eprintln!("error: unknown ecs backend '{other}' — expected bevy or boring");
+                        process::exit(1);
+                    }
+                    None => {
+                        eprintln!("error: --ecs requires a value (bevy or boring)");
+                        process::exit(1);
+                    }
+                }
+            }
             "--" => {
                 // Everything after `--` is passed to the script via args() — stop parsing here.
                 break;
@@ -1762,7 +1793,7 @@ fn parse_run_flags(args: &[String]) -> (Option<String>, Option<String>, Option<&
         }
         i += 1;
     }
-    (gpu, target, file)
+    (gpu, target, ecs, file)
 }
 
 /// `boring update [<name>]` — forces a fresh resolution of one (or, with no `name`, every) git
@@ -1859,6 +1890,7 @@ Flags:
     --linux                 Emit a Linux kernel (Rust-for-Linux, no_std) project
     --mode <m>              Memory mode: strict (default) or managed
     --threading <t>         multi (default) or single
+    --ecs <backend>         ECS backend: bevy (default) or boring
     --output-dir <dir>      Directory to write the generated project into
     --inline-auto-bytes <n> Size threshold for automatic 'inline qualifier inference
     --instrument            Instrument functions (coverage + trace journals)
@@ -1882,6 +1914,7 @@ Run a single file, or the project in the current directory (boring.toml) when no
 
 Flags:
     --gpu <profile>         GPU simulation profile (built-in name or path/to/profile.toml)
+    --ecs <backend>         ECS backend: boring (default in interpreter) or bevy
     --target <t>            Check the GPU profile can use backend t (cuda, rocm, metal, wgpu, ...)
     --locked                Fail instead of creating/updating a boring.lock entry
     --offline               Never touch the network for a git [deps] dependency
@@ -1964,9 +1997,9 @@ fn run() {
             new_project(name);
         }
         Some("run") => {
-            // Parse optional: --gpu <profile>  before the file path.
+            // Parse optional: --gpu <profile> --ecs <bevy|boring> before the file path.
             let run_args = &args[2..];
-            let (gpu_profile_name, run_target, file_arg) = parse_run_flags(run_args);
+            let (gpu_profile_name, run_target, ecs_override, file_arg) = parse_run_flags(run_args);
             // `--gpu P --target T`: refuse a profile that cannot belong to backend T
             // (e.g. an NVIDIA profile with `--target metal`). `--target` alone has nothing to check.
             if let (Some(name), Some(target)) = (&gpu_profile_name, &run_target) {
@@ -1986,8 +2019,8 @@ fn run() {
                 None => Vec::new(),
             };
             match file_arg {
-                Some(path) => run_file(path, gpu_profile_name.as_deref(), &script_args),
-                None       => run_project(&script_args),
+                Some(path) => run_file(path, gpu_profile_name.as_deref(), ecs_override, &script_args),
+                None       => run_project(ecs_override, &script_args),
             }
         }
         Some("build") => {
@@ -2022,7 +2055,7 @@ fn run() {
 
         Some("api") => api_command(&args[2..]),
 
-        Some(path) => run_file(path, None, &args[2..]),
+        Some(path) => run_file(path, None, None, &args[2..]),
         None => {
             print_help();
             process::exit(1);
@@ -2124,27 +2157,19 @@ fn new_project(name: &str) {
 }
 
 /// `boring run` â€” run the project described by `boring.toml` in the current directory.
-fn run_project(script_args: &[String]) {
+fn run_project(ecs_override: Option<transpiler::EcsBackend>, script_args: &[String]) {
     let (toml, _) = load_project_toml();
-    run_file(&toml.main, None, script_args);
+    run_file(&toml.main, None, ecs_override.or(toml.ecs), script_args);
 }
 
 /// `boring build` — emit a Cargo project from the `boring.toml` main file.
-fn build_project_with_config(config: transpiler::TranspileConfig) {
+fn build_project_with_config(config: transpiler::TranspileConfig, ecs_override: Option<transpiler::EcsBackend>) {
     let (toml, _) = load_project_toml();
     // Merge `boring.toml`'s `[external_types]` supplement into the CLI-flag-derived config
     // — same "layer project config on top" shape as `config_with_dir` below in
     // `emit_rust_to_dir`, just at the `boring.toml`-loading point instead of the
     // source-file-loading point.
-    let config = transpiler::TranspileConfig {
-        external_tuple_structs: toml.external_tuple_structs.clone(),
-        external_const_fns: toml.external_const_fns.clone(),
-        external_optional_fields: toml.external_optional_fields.clone(),
-        known_derives: toml.derive_traits.clone(),
-        external_fns: toml.external_fns.clone(),
-        external_field_types: toml.external_field_types.clone(),
-        ..config
-    };
+    let config = config_with_toml(config, &toml, ecs_override);
     emit_rust_with_version_and_config(&toml.main, &toml.version, config, &toml.dependencies);
 }
 
@@ -2167,6 +2192,7 @@ fn parse_build_command(build_args: &[String]) {
     let mut multi_skipped: Vec<(multi_target::Backend, String)> = Vec::new();
     let mut mode = TranspileMode::Strict;
     let mut threading = ThreadingMode::Multi;
+    let mut ecs_override: Option<transpiler::EcsBackend> = None;
     let mut inline_auto_bytes: usize = 256;
     let mut instrument = false;
     let mut sanitize: Option<&'static str> = None;
@@ -2235,6 +2261,21 @@ fn parse_build_command(build_args: &[String]) {
                     }
                     None => {
                         eprintln!("error: --threading requires a value (single or multi)");
+                        process::exit(1);
+                    }
+                }
+            }
+            "--ecs" => {
+                i += 1;
+                match build_args.get(i).map(|s| s.as_str()) {
+                    Some("bevy") | Some("bevy_ecs") => ecs_override = Some(transpiler::EcsBackend::Bevy),
+                    Some("boring") => ecs_override = Some(transpiler::EcsBackend::Boring),
+                    Some(e) => {
+                        eprintln!("error: unknown ecs backend '{}' — expected bevy or boring", e);
+                        process::exit(1);
+                    }
+                    None => {
+                        eprintln!("error: --ecs requires a value (bevy or boring)");
                         process::exit(1);
                     }
                 }
@@ -2444,7 +2485,8 @@ fn parse_build_command(build_args: &[String]) {
         process::exit(1);
     }
 
-    let config = TranspileConfig { mode, threading, inline_auto_bytes, instrument, sanitize, source_dir: PathBuf::new(), gpu_kernels: Vec::new(), gpu_kernel_generic_names: std::collections::HashMap::new(), is_gpu_target: false, is_simd_target: false, gpu_top_level_handled_by_host: false, screen_setup: None, external_tuple_structs: Vec::new(), external_const_fns: Vec::new(), external_optional_fields: Vec::new(), known_derives: Vec::new(), deps: std::collections::HashMap::new(), external_fns: Vec::new(), external_field_types: Vec::new(), unified_routing: false };
+    let ecs_backend = ecs_override.unwrap_or(transpiler::EcsBackend::Bevy);
+    let config = TranspileConfig { mode, threading, ecs_backend, inline_auto_bytes, instrument, sanitize, source_dir: PathBuf::new(), gpu_kernels: Vec::new(), gpu_kernel_generic_names: std::collections::HashMap::new(), is_gpu_target: false, is_simd_target: false, gpu_top_level_handled_by_host: false, screen_setup: None, external_tuple_structs: Vec::new(), external_const_fns: Vec::new(), external_optional_fields: Vec::new(), known_derives: Vec::new(), deps: std::collections::HashMap::new(), external_fns: Vec::new(), external_field_types: Vec::new(), unified_routing: false };
 
     if emit_rust {
         match file {
@@ -2457,29 +2499,14 @@ fn parse_build_command(build_args: &[String]) {
                 // same helper `print_rust`'s own `[deps]` resolution below already uses to
                 // locate this file's `boring.toml`.
                 let config = match load_toml_for_file(path) {
-                    Some(toml) => config_with_toml(config, &toml),
+                    Some(toml) => config_with_toml(config, &toml, ecs_override),
                     None => config,
                 };
                 print_rust(path, config)
             }
             None => {
                 let (toml, _) = load_project_toml();
-                // Same `[external_types]` merge as `build_project_with_config` — needed
-                // here too since `boring build --emit-rust` (no file arg) is a real,
-                // separate project-mode entry point that also loads `boring.toml` but
-                // previously skipped this merge (`--emit-rust` only prints transpiled Rust
-                // text, it never touches Cargo.toml, so `toml.dependencies` genuinely
-                // doesn't apply here — but `external_tuple_structs`/`external_const_fns`
-                // affect the emitted Rust text itself, so they do).
-                let config = transpiler::TranspileConfig {
-                    external_tuple_structs: toml.external_tuple_structs.clone(),
-                    external_const_fns: toml.external_const_fns.clone(),
-                    external_optional_fields: toml.external_optional_fields.clone(),
-                    known_derives: toml.derive_traits.clone(),
-                    external_fns: toml.external_fns.clone(),
-        external_field_types: toml.external_field_types.clone(),
-                    ..config
-                };
+                let config = config_with_toml(config, &toml, ecs_override);
                 print_rust(&toml.main, config);
             }
         }
@@ -2490,7 +2517,7 @@ fn parse_build_command(build_args: &[String]) {
         (true,  Some(path), _)          => { emit_kernel(path); return; }
         (true,  None, _)                => { build_project_kernel(); return; }
         (false, Some(path), Some(dir))  => {
-            let (config, deps) = file_mode_config(path, config);
+            let (config, deps) = file_mode_config(path, config, ecs_override);
             emit_rust_to_dir(path, "0.1.0", config, dir.clone(), &deps);
             dir
         }
@@ -2500,7 +2527,7 @@ fn parse_build_command(build_args: &[String]) {
                 .unwrap_or_else(|| "output".to_string());
             let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new("."));
             let dir = base.join(rust_dir_name_full(&stem, &config.threading, &config.mode));
-            let (config, deps) = file_mode_config(path, config);
+            let (config, deps) = file_mode_config(path, config, ecs_override);
             emit_rust_with_version_and_config(path, "0.1.0", config, &deps);
             dir
         }
@@ -2511,7 +2538,7 @@ fn parse_build_command(build_args: &[String]) {
                 .unwrap_or_else(|| "output".to_string());
             let base = std::path::Path::new(&toml.main).parent().unwrap_or(std::path::Path::new("."));
             let dir = base.join(rust_dir_name_full(&stem, &config.threading, &config.mode));
-            build_project_with_config(config);
+            build_project_with_config(config, ecs_override);
             dir
         }
     };
@@ -2849,7 +2876,7 @@ fn api_command(rest: &[String]) {
     }
 }
 
-fn run_file(path: &str, gpu_profile: Option<&str>, script_args: &[String]) {
+fn run_file(path: &str, gpu_profile: Option<&str>, ecs_override: Option<transpiler::EcsBackend>, script_args: &[String]) {
     // argv[0]-style convention (see interpreter/mod.rs's `args()` doc comment):
     // the script's own path is the "program name", exactly as typed on the
     // command line — mirrors `sys.argv[0]` in Python for an interpreted script.
@@ -2892,9 +2919,12 @@ fn run_file(path: &str, gpu_profile: Option<&str>, script_args: &[String]) {
     // entry, ...) are fatal — same fail-fast convention as `load_project_toml`'s own
     // [external_types]/[derives] include resolution.
     let mut deps = std::collections::HashMap::new();
+    let mut toml_ecs: Option<transpiler::EcsBackend> = None;
     if let Some(root) = find_project_root(&path) {
         if let Ok(toml_src) = std::fs::read_to_string(root.join("boring.toml")) {
-            match BoringToml::parse(&toml_src).resolve_deps(&root) {
+            let toml = BoringToml::parse(&toml_src);
+            toml_ecs = toml.ecs;
+            match toml.resolve_deps(&root) {
                 Ok(resolved) => deps = resolved,
                 Err(e) => {
                     eprintln!("error: {e}");
@@ -2903,6 +2933,7 @@ fn run_file(path: &str, gpu_profile: Option<&str>, script_args: &[String]) {
             }
         }
     }
+    let resolved_ecs = ecs_override.or(toml_ecs);
 
     let program = desugar_inject_or_exit(&path, &source, program, &deps);
 
@@ -2941,6 +2972,7 @@ fn run_file(path: &str, gpu_profile: Option<&str>, script_args: &[String]) {
 
     let mut interp = interpreter::Interpreter::new();
     interp.lock_fields = lock_fields;
+    interp.ecs_backend = resolved_ecs;
 
     // Forwarded to the `args()`/`raw_args()` builtins — see `user_args`'s doc
     // comment on `Interpreter`. argv[0] is the program name (this script), then
