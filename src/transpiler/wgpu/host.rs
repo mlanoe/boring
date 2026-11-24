@@ -22,11 +22,15 @@ pub(super) fn emit_host_rs(
     boring_main_throws: bool,
     has_emulated_shader: bool,
     requires_f16: bool,
+    needs_async_runtime: bool,
+    threading: crate::transpiler::ThreadingMode,
     screen_setup_fields: &[(String, String)],
 ) -> (String, Vec<TranspileError>) {
     let mut e = HostEmitter::new(program, kernel_names, effective_kernels, general_code, has_boring_main, boring_main_throws);
     e.has_emulated_shader = has_emulated_shader;
     e.requires_f16 = requires_f16;
+    e.needs_async_runtime = needs_async_runtime;
+    e.threading = threading;
     e.setup_fields = screen_setup_fields.to_vec();
     e.emit();
     let pending = std::mem::take(&mut *e.expr_errors.borrow_mut());
@@ -59,6 +63,8 @@ struct HostEmitter<'a> {
     /// a plain statement — the two aren't interchangeable, calling a `()`-returning
     /// fn through the `Err` pattern is a real `cargo check` E0308, not just style.
     boring_main_throws: bool,
+    needs_async_runtime: bool,
+    threading: crate::transpiler::ThreadingMode,
     /// The `kernel.field_buf` the loop presents (`screen.present(k.pixels)`), as a path on `__App`.
     screen_pixels_buf: String,
     /// Loop variables of `for k in screen.key_events:` in scope (`Arc<str>`s: passed by clone).
@@ -108,7 +114,7 @@ impl<'a> HostEmitter<'a> {
             }
             false
         });
-        Self { out: String::new(), program, kernel_names, effective_kernels, has_screen, in_method: false, general_code, tenv: crate::transpiler::host_types::HostTypeEnv::from_program(program), has_boring_main, boring_main_throws, has_emulated_shader: false, requires_f16: false, setup_fields: Vec::new(), frame_locals: Default::default(), frame_local_types: Default::default(), screen_pixels_buf: String::new(), event_vars: Default::default(), errors: Vec::new(), expr_errors: Default::default() }
+        Self { out: String::new(), program, kernel_names, effective_kernels, has_screen, in_method: false, general_code, tenv: crate::transpiler::host_types::HostTypeEnv::from_program(program), has_boring_main, boring_main_throws, needs_async_runtime: false, threading: crate::transpiler::ThreadingMode::Multi, has_emulated_shader: false, requires_f16: false, setup_fields: Vec::new(), frame_locals: Default::default(), frame_local_types: Default::default(), screen_pixels_buf: String::new(), event_vars: Default::default(), errors: Vec::new(), expr_errors: Default::default() }
     }
 
     fn line(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
@@ -1158,9 +1164,19 @@ impl<'a> HostEmitter<'a> {
         if self.has_screen {
             self.emit_screen_main();
         } else {
-            self.line("fn main() {");
-            self.line("    pollster::block_on(async_main());");
-            self.line("}");
+            if self.needs_async_runtime {
+                match self.threading {
+                    crate::transpiler::ThreadingMode::Single => self.line("#[tokio::main(flavor = \"current_thread\")]"),
+                    crate::transpiler::ThreadingMode::Multi => self.line("#[tokio::main]"),
+                }
+                self.line("async fn main() {");
+                self.line("    async_main().await;");
+                self.line("}");
+            } else {
+                self.line("fn main() {");
+                self.line("    pollster::block_on(async_main());");
+                self.line("}");
+            }
             self.blank();
             self.line("async fn async_main() {");
             self.line("    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());");
@@ -1205,13 +1221,14 @@ impl<'a> HostEmitter<'a> {
             self.line("    let adapter = std::sync::Arc::new(adapter);");
             self.blank();
             if self.has_boring_main {
+                let await_suffix = if self.needs_async_runtime { ".await" } else { "" };
                 if self.boring_main_throws {
-                    self.line("    if let Err(e) = boring_main() {");
+                    self.line(&format!("    if let Err(e) = boring_main(){await_suffix} {{"));
                     self.line("        eprintln!(\"error: {}\", e);");
                     self.line("        std::process::exit(1);");
                     self.line("    }");
                 } else {
-                    self.line("    boring_main();");
+                    self.line(&format!("    boring_main(){await_suffix};"));
                 }
             }
             self.line("}");
@@ -1680,6 +1697,13 @@ impl<'a> HostEmitter<'a> {
 
         // ── fn main() ─────────────────────────────────────────────────────────
         self.line("fn main() {");
+        if self.needs_async_runtime {
+            match self.threading {
+                crate::transpiler::ThreadingMode::Single => self.line("    let __boring_rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect(\"Failed to build tokio runtime\");"),
+                crate::transpiler::ThreadingMode::Multi => self.line("    let __boring_rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect(\"Failed to build tokio runtime\");"),
+            }
+            self.line("    let _boring_rt_guard = __boring_rt.enter();");
+        }
         self.line("    #[cfg(target_os = \"ios\")]");
         self.line("    __boring_scene::register();");
         self.line("    let (instance, adapter, device, queue) = pollster::block_on(async {");

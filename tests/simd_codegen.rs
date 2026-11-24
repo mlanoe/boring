@@ -8266,3 +8266,35 @@ print "{k.y[0]} {k.y[7]}"
     assert!(generated.contains("struct Scaled_4"));
     assert!(!generated.contains("Scaled::<4>"));
 }
+
+#[test]
+fn fixed16_16_kernel_runs_on_simd() {
+    let (stdout, stderr, ok) = build_and_run_simd(
+        "fixed16_16_kernel",
+        r#"
+let [fixed16_16]'kernel'global a = [1.5 as fixed16_16, 2.25 as fixed16_16, -0.5 as fixed16_16, 4.0 as fixed16_16]
+let [fixed16_16]'kernel'global b = [0.5 as fixed16_16, 1.75 as fixed16_16, 1.5 as fixed16_16, -1.5 as fixed16_16]
+mut [fixed16_16]'kernel'unified out = [0.0 as fixed16_16 for ..<4]
+kernel FixedAdd:
+    let [fixed16_16]'global a
+    let [fixed16_16]'global b
+    mut [fixed16_16]'unified out
+    init([fixed16_16]'global ai, [fixed16_16]'global bi, [fixed16_16]'unified oi):
+        a = ai
+        b = bi
+        out = oi
+    def ():
+        let i = .thread.x
+        var fixed16_16 acc = 0.5
+        acc = acc + a[i] + b[i]
+        out[i] = acc
+mut k = FixedAdd(a, b, out)
+kernel:
+    k(block = 4)
+print "{k.out[0]} {k.out[1]} {k.out[2]} {k.out[3]}"
+"#,
+        None,
+    );
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout, "2.5 4.5 1.5 3");
+}

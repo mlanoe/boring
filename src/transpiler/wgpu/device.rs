@@ -1414,6 +1414,62 @@ impl DeviceEmitter {
         }
     }
 
+    /// Hoists any non-atomic `arr[idx].min/max/swap/cas(...)` nested inside `e`
+    /// into a preceding `let bp_rmw_hoist_N = ...;` + update statement, replacing
+    /// the call with `bp_rmw_hoist_N` so it works in any expression position.
+    fn hoist_plain_rmw(&mut self, e: &Expr) -> Expr {
+        if let ExprKind::MethodCall(obj, method, args) = &e.kind {
+            if matches!(method.as_str(), "min" | "max" | "swap" | "cas") {
+                if let ExprKind::Index(arr, idx) = &obj.kind {
+                    if let ExprKind::Var(arr_name) = &arr.kind {
+                        let is_mutable_field = self.current_fields.iter()
+                            .any(|f| f.name == *arr_name && !matches!(f.binding, FieldBinding::Let));
+                        let is_fixed_min_max = matches!(method.as_str(), "min" | "max")
+                            && self.fixed_fmt_of(obj).is_some();
+                        if is_mutable_field && !is_fixed_min_max && !self.is_atomic_field(arr_name) {
+                            let hoisted_idx = Box::new(self.hoist_plain_rmw(idx));
+                            let hoisted_obj = Expr {
+                                kind: ExprKind::Index(arr.clone(), hoisted_idx),
+                                line: obj.line, col: obj.col, len: obj.len,
+                            };
+                            let hoisted_args: Vec<Arg> = args.iter()
+                                .map(|a| Arg { value: self.hoist_plain_rmw(&a.value), ..a.clone() })
+                                .collect();
+                            let hoisted_call = Expr {
+                                kind: ExprKind::MethodCall(Box::new(hoisted_obj), method.clone(), hoisted_args),
+                                line: e.line, col: e.col, len: e.len,
+                            };
+                            let n = self.warp_tmp_counter;
+                            self.warp_tmp_counter += 1;
+                            let tmp = format!("bp_rmw_hoist_{n}");
+                            self.try_emit_plain_index_method_stmt(Some(("let", "")), &tmp, &hoisted_call);
+                            return Expr { kind: ExprKind::Var(tmp), line: e.line, col: e.col, len: e.len };
+                        }
+                    }
+                }
+            }
+        }
+        let kind = match &e.kind {
+            ExprKind::BinOp(op, l, r) =>
+                ExprKind::BinOp(op.clone(), Box::new(self.hoist_plain_rmw(l)), Box::new(self.hoist_plain_rmw(r))),
+            ExprKind::UnaryOp(op, x) => ExprKind::UnaryOp(op.clone(), Box::new(self.hoist_plain_rmw(x))),
+            ExprKind::Cast(x, ty) => ExprKind::Cast(Box::new(self.hoist_plain_rmw(x)), ty.clone()),
+            ExprKind::Index(a, i) =>
+                ExprKind::Index(Box::new(self.hoist_plain_rmw(a)), Box::new(self.hoist_plain_rmw(i))),
+            ExprKind::Call(callee, args) => ExprKind::Call(
+                callee.clone(),
+                args.iter().map(|a| Arg { value: self.hoist_plain_rmw(&a.value), ..a.clone() }).collect(),
+            ),
+            ExprKind::MethodCall(obj, method, args) => ExprKind::MethodCall(
+                Box::new(self.hoist_plain_rmw(obj)),
+                method.clone(),
+                args.iter().map(|a| Arg { value: self.hoist_plain_rmw(&a.value), ..a.clone() }).collect(),
+            ),
+            other => other.clone(),
+        };
+        Expr { kind, line: e.line, col: e.col, len: e.len }
+    }
+
     fn hoist_shuffles(&mut self, e: &Expr) -> Expr {
         if let ExprKind::MethodCall(obj, method, args) = &e.kind {
             if is_gpu_warp_receiver(obj) && is_gpu_warp_shuffle(method) && !args.is_empty() {
@@ -1489,9 +1545,10 @@ impl DeviceEmitter {
                     if self.try_emit_plain_index_method_stmt(Some((kw, &ty_suffix)), &name, val) {
                         return;
                     }
+                    let hoisted_rmw = self.hoist_plain_rmw(val);
                     let rhs = match s.ty.as_ref().and_then(fixed::fixed_fmt_of_type) {
-                        Some(f) => self.fixed_operand(val, &f),
-                        None => self.expr(val),
+                        Some(f) => self.fixed_operand(&hoisted_rmw, &f),
+                        None => self.expr(&hoisted_rmw),
                     };
                     if let Some(ty) = &s.ty {
                         self.line(&format!("{} {}: {} = {};", kw, name, wgsl_local_type(ty), rhs));
@@ -1563,17 +1620,19 @@ impl DeviceEmitter {
                             } else {
                                 rhs
                             };
+                            let hoisted_rmw = self.hoist_plain_rmw(rhs);
                             let r = match self.fixed_fmt_of(lhs) {
-                                Some(f) => self.fixed_operand(rhs, &f),
-                                None => self.expr(rhs),
+                                Some(f) => self.fixed_operand(&hoisted_rmw, &f),
+                                None => self.expr(&hoisted_rmw),
                             };
                             self.line(&format!("{} = {};", l, r));
                         }
                     }
                     _ => {
+                        let hoisted_rmw = self.hoist_plain_rmw(e);
                         let s = match self.current_ret_fmt {
-                            Some(f) if is_last && !self.current_fn_is_void => self.fixed_operand(e, &f),
-                            _ => self.expr(e),
+                            Some(f) if is_last && !self.current_fn_is_void => self.fixed_operand(&hoisted_rmw, &f),
+                            _ => self.expr(&hoisted_rmw),
                         };
                         if is_last && !self.current_fn_is_void {
                             self.line(&format!("return {};", s));
@@ -1958,7 +2017,11 @@ impl DeviceEmitter {
         let ExprKind::Index(arr, _idx) = &obj.kind else { return false; };
         let ExprKind::Var(arr_name) = &arr.kind else { return false; };
         if !matches!(method.as_str(), "min" | "max" | "swap" | "cas") { return false; }
-        if self.is_atomic_field(arr_name) { return false; }
+        let is_mutable_field = self.current_fields.iter()
+            .any(|f| f.name == *arr_name && !matches!(f.binding, FieldBinding::Let));
+        let is_fixed_min_max = matches!(method.as_str(), "min" | "max")
+            && self.fixed_fmt_of(obj).is_some();
+        if !is_mutable_field || is_fixed_min_max || self.is_atomic_field(arr_name) { return false; }
         let args_s: Vec<String> = args.iter().map(|a| self.expr(&a.value)).collect();
         let target = self.expr(obj);
         match decl {

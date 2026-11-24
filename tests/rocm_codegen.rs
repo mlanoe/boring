@@ -1695,26 +1695,16 @@ with c:
 }
 
 #[test]
-fn rocm_warp_sync_is_a_build_error() {
-    // `.warp.sync()` has no HIP equivalent; it used to be dropped as an `/* unsupported: ... */`
-    // comment in the generated HIP, silently removing the barrier. It is a build error now.
-    let bin = env!("CARGO_BIN_EXE_boring");
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("rocm_codegen").join("warp_sync_error");
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).unwrap();
-    let br_file = tmp.join("test.br");
-    fs::write(&br_file, r#"
+fn rocm_warp_sync_emits_wave_barrier() {
+    let (hip, _) = rocm_codegen("warp_sync_wave_barrier", r#"
 kernel W:
-    mut [float]'unified buf
+    mut [float32]'unified buf
     def ():
         let tid = .thread.x
         .warp.sync()
         buf[tid] = 1.0
-"#).unwrap();
-    let out = Command::new(bin).args(["build", "--target", "rocm"]).arg(&br_file).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "build unexpectedly succeeded");
-    assert!(stderr.contains("error:") && stderr.contains("warp.sync"), "{stderr}");
+"#);
+    assert!(hip.contains("__builtin_amdgcn_wave_barrier();"), "expected wave barrier;\ngot:\n{hip}");
 }
 
 // ─── Rust keywords used as Boring identifiers ───

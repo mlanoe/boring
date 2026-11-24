@@ -6159,3 +6159,18 @@ def float32 bad([float32]'kernel'global x) throws:
         "expected clear diagnostic, got:\n{stderr}"
     );
 }
+
+#[test]
+fn int64_and_uint64_lower_to_msl_64bit_ints() {
+    let (msl, _) = metal_codegen("int64_uint64", r#"
+kernel I64:
+    let [int64]'unified a
+    mut [uint64]'unified b
+    def ():
+        let i = .thread.x
+        let int64 x = a[i] + 1
+        b[i] = x as uint64
+"#);
+    assert!(msl.contains("device const int64_t* a") && msl.contains("device uint64_t* b"),
+        "expected int64_t and uint64_t params;\ngot:\n{msl}");
+}

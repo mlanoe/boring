@@ -16,9 +16,10 @@ mut [fixed8_8]'kernel'unified small = [0.0 as fixed8_8 for ..<N]
 mut [fixed8_24]'kernel'unified fine = [0.0 as fixed8_24 for ..<N]
 mut [ufixed16_16]'kernel'unified pos = [0.0 as ufixed16_16 for ..<N]
 mut [int]'kernel'unified raws = [0 for ..<N]
-for i in 0..<N:
-    a[i] = (i as fixed16_16) * 1.5 - 3.25
-    b[i] = (i as fixed16_16) / 3 + 0.125
+with a, b:
+    for i in 0..<N:
+        a[i] = (i as fixed16_16) * 1.5 - 3.25
+        b[i] = (i as fixed16_16) / 3 + 0.125
 
 fixed16_16 lerp(fixed16_16 x, fixed16_16 y, fixed16_16 t):
     x + (y - x) * t

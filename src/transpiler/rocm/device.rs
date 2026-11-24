@@ -912,11 +912,13 @@ fn elem_c_type(ty: &Type) -> String {
 /// (`error: use of undeclared identifier '__shfl_sync'`) -- silently
 /// invisible to `rocm_codegen.rs`'s own tests, which only assert on the
 /// generated text and never invoke a real HIP compiler.
-/// `__syncwarp` doesn't exist in HIP either and has no direct equivalent
-/// (AMD wavefronts have no CUDA-style independent thread scheduling to
-/// reconverge) -- `"sync"` is left unmapped (`None`) rather than guessing.
+/// `__syncwarp` doesn't exist in HIP (AMD wavefronts execute in lockstep without
+/// CUDA-style independent thread scheduling), so `.warp.sync()` lowers to
+/// `__builtin_amdgcn_wave_barrier()` — a wave-level compiler scheduling barrier
+/// with zero hardware overhead on lockstep wavefronts.
 fn gpu_warp_method_call(method: &str, args: &[String]) -> Option<String> {
     match method {
+        "sync" if args.is_empty()      => Some("__builtin_amdgcn_wave_barrier()".to_string()),
         "shuffle_down" | "shuffleDown" => Some(format!("__shfl_down({}, {})", args[0], args[1])),
         "shuffle_up" | "shuffleUp"     => Some(format!("__shfl_up({}, {})", args[0], args[1])),
         "shuffle_xor" | "shuffleXor"   => Some(format!("__shfl_xor({}, {})", args[0], args[1])),

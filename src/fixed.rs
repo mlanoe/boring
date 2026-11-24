@@ -188,6 +188,17 @@ impl FixedFmt {
         format!("{}Fixed{}_{}", if self.signed { "" } else { "U" }, self.n, self.m)
     }
 
+    /// Inverse of [`rust_name`](Self::rust_name): `Fixed16_16` -> `Some(fixed16_16)`.
+    pub fn from_rust_name(name: &str) -> Option<FixedFmt> {
+        if let Some(rest) = name.strip_prefix("Fixed") {
+            Self::from_name(&format!("fixed{rest}"))
+        } else if let Some(rest) = name.strip_prefix("UFixed") {
+            Self::from_name(&format!("ufixed{rest}"))
+        } else {
+            None
+        }
+    }
+
     // ---- reference arithmetic (all results range-checked: `None` = overflow) ----
 
     pub fn checked(&self, raw: i128) -> Option<i128> {

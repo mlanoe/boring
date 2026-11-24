@@ -241,6 +241,44 @@ fn transpile_simd_with(program: &Program, stem: &str, version: &str, unified: bo
         });
     }
     e.raw(&general.code);
+    let (extra_fixed_prelude, fixed_errors) =
+        crate::transpiler::fixed_emit::fixed_point_prelude_ext(&e.out, e.out.contains("mod __fxm {"));
+    for msg in fixed_errors {
+        e.errors.push(crate::transpiler::TranspileError::at(msg, 0, 0));
+    }
+    if let Some(prelude) = extra_fixed_prelude {
+        // Emit any FixedN_M newtypes only used inside kernels (not host `general.code`).
+        let mut missing = String::new();
+        for chunk in prelude.split("\n#[derive(") {
+            let block = if chunk.starts_with("pub mod ") || chunk.starts_with("trait ") || chunk.starts_with("//") {
+                chunk.to_string()
+            } else {
+                format!("#[derive({chunk}")
+            };
+            // Only add if the struct/trait isn't already defined in `e.out`.
+            if let Some(struct_pos) = block.find("struct ") {
+                let rest = &block[struct_pos + 7..];
+                let name = rest.split(['(', '{', ' ']).next().unwrap_or("");
+                if !name.is_empty() && !e.out.contains(&format!("struct {name}")) {
+                    missing.push_str(&block);
+                    missing.push('\n');
+                }
+            } else if block.contains("mod __fxm") && !e.out.contains("mod __fxm") {
+                missing.push_str(&block);
+                missing.push('\n');
+            } else if block.contains("trait __FixedFormat") && !e.out.contains("trait __FixedFormat") {
+                missing.push_str(&block);
+                missing.push('\n');
+            } else if block.contains("trait __FixedCast") && !e.out.contains("trait __FixedCast") {
+                missing.push_str(&block);
+                missing.push('\n');
+            }
+        }
+        if !missing.is_empty() {
+            e.raw("\n");
+            e.raw(&missing);
+        }
+    }
     let uses_clipboard = uses_screen
         && (general.code.contains("screen.clipboard()")
             || general.code.contains(".set_clipboard("));
@@ -2839,7 +2877,10 @@ impl Emitter {
                             }
                             _ => x,
                         };
-                        let value = self.expr(x);
+                        let value = v.ty.as_ref()
+                            .and_then(fixed_fmt_of_type)
+                            .and_then(|fmt| fixed_literal_expr(x, fmt))
+                            .unwrap_or_else(|| self.expr(x));
                         if matches!(&x.kind, ExprKind::Var(source)
                             if self.field_axes.contains_key(source)
                                 || self.local_axes.contains_key(source))
@@ -3490,6 +3531,14 @@ impl Emitter {
             }
             ExprKind::Field(a, b) => {
                 if let ExprKind::Var(name) = &a.kind {
+                    if let Some(fmt) = crate::fixed::FixedFmt::from_name(name) {
+                        match b.as_str() {
+                            "epsilon" => return format!("{}::EPSILON", fmt.rust_name()),
+                            "min" => return format!("{}::MIN", fmt.rust_name()),
+                            "max" => return format!("{}::MAX", fmt.rust_name()),
+                            _ => {}
+                        }
+                    }
                     if self.arrays.contains(name)
                         || self.dicts.contains(name)
                         || self.sets.contains(name)
@@ -3543,7 +3592,11 @@ impl Emitter {
                         format!("{}.{}", self.expr(a), b)
                     }
                 } else {
-                    format!("{}.{}", self.expr(a), b)
+                    if b == "raw" && self.expr_type(a).as_deref().and_then(crate::fixed::FixedFmt::from_rust_name).is_some() {
+                        format!("{}.raw()", self.expr(a))
+                    } else {
+                        format!("{}.{}", self.expr(a), b)
+                    }
                 }
             }
             ExprKind::Index(a, b) => {
@@ -3621,9 +3674,12 @@ impl Emitter {
                 }
                 let optional_destination = matches!(&a.kind, ExprKind::Var(name)
                     if self.value_types.get(name).is_some_and(|kind| kind.starts_with("Option<")));
+                let dest_fixed_fmt = self.expr_type(a).as_deref().and_then(crate::fixed::FixedFmt::from_rust_name);
                 let mut value = if optional_destination {
                     let wrapped = self.implicit_some(b);
                     self.expr(&wrapped)
+                } else if let Some(fmt) = dest_fixed_fmt {
+                    fixed_literal_expr(b, fmt).unwrap_or_else(|| self.expr(b))
                 } else {
                     self.expr(b)
                 };
@@ -3724,9 +3780,27 @@ impl Emitter {
                 self.expr(a)
             ),
             ExprKind::Cast(a, t) => {
+                if let Some(to_fmt) = fixed_fmt_of_type(t) {
+                    if let Some(lit) = fixed_literal_expr(a, to_fmt) {
+                        return lit;
+                    }
+                    return format!(
+                        "__FixedCast::__to_fixed::<{}>({}).expect(\"fixed-point cast out of range\")",
+                        to_fmt.rust_name(),
+                        self.expr(a)
+                    );
+                }
                 let value = self.expr(a);
                 let target = ty(t);
-                if target == "half::f16" {
+                if self.expr_type(a).as_deref().and_then(crate::fixed::FixedFmt::from_rust_name).is_some() {
+                    if target == "half::f16" {
+                        format!("half::f16::from_f32(__FixedFormat::__to_f64({value}) as f32)")
+                    } else if matches!(target.as_str(), "f32" | "f64") {
+                        format!("(__FixedFormat::__to_f64({value}) as {target})")
+                    } else {
+                        format!("(__FixedFormat::__to_i128({value}) as {target})")
+                    }
+                } else if target == "half::f16" {
                     if self.expr_type(a).as_deref() == Some("half::f16") {
                         value
                     } else {
@@ -4664,6 +4738,39 @@ impl Emitter {
                 }
                 if is_warp_receiver(o) && is_warp_shuffle(m) {
                     return self.warp_shuffle(e, m, args);
+                }
+                if let ExprKind::Var(name) = &o.kind {
+                    if let Some(fmt) = crate::fixed::FixedFmt::from_name(name) {
+                        if m == "fromRaw" && args.len() == 1 {
+                            return format!(
+                                "{}::from_raw(({}) as {})",
+                                fmt.rust_name(),
+                                self.expr(&args[0].value),
+                                fmt.rust_int()
+                            );
+                        }
+                    }
+                }
+                if let Some(fmt) = self.expr_type(o).as_deref().and_then(crate::fixed::FixedFmt::from_rust_name) {
+                    let rust_method = match m.as_str() {
+                        "floor" | "ceil" | "round" | "trunc" | "fract" | "abs" | "signum"
+                        | "min" | "max" | "clamp" | "sqrt" | "sin" | "cos" | "tan"
+                        | "exp" | "ln" => Some(m.clone()),
+                        "mulRound" => Some("mul_round".to_string()),
+                        "divRound" => Some("div_round".to_string()),
+                        other => ["wrapping", "saturating", "checked"]
+                            .iter()
+                            .find_map(|p| other.strip_prefix(p).map(|r| (*p, r)))
+                            .filter(|(_, op)| matches!(*op, "Add" | "Sub" | "Mul" | "Div"))
+                            .map(|(p, op)| format!("{}_{}", p, op.to_lowercase())),
+                    };
+                    if let Some(rust_method) = rust_method {
+                        let args_s: Vec<String> = args
+                            .iter()
+                            .map(|a| fixed_literal_expr(&a.value, fmt).unwrap_or_else(|| self.expr(&a.value)))
+                            .collect();
+                        return format!("{}.{}({})", self.expr(o), rust_method, args_s.join(", "));
+                    }
                 }
                 if self.expr_type(o).as_deref() == Some("half::f16") {
                     let receiver = format!("f32::from({})", self.expr(o));
@@ -5926,6 +6033,11 @@ impl Emitter {
         }
     }
     fn expr_as(&mut self, expr: &Expr, expected: Option<&str>) -> String {
+        if let Some(fmt) = expected.and_then(crate::fixed::FixedFmt::from_rust_name) {
+            if let Some(lit) = fixed_literal_expr(expr, fmt) {
+                return lit;
+            }
+        }
         match (&expr.kind, expected) {
             (ExprKind::Int(value), Some("f32")) => format!("{value}.0f32"),
             (ExprKind::Int(value), Some("f64")) => format!("{value}.0f64"),
@@ -6062,6 +6174,8 @@ impl Emitter {
             {
                 let literal = |e: &Expr| matches!(&e.kind, ExprKind::Int(_) | ExprKind::Float(_));
                 match (self.expr_type(left), self.expr_type(right)) {
+                    (Some(l), _) if crate::fixed::FixedFmt::from_rust_name(&l).is_some() => Some(l),
+                    (_, Some(r)) if crate::fixed::FixedFmt::from_rust_name(&r).is_some() => Some(r),
                     (Some(l), _) if literal(right) && numeric_rank(&l).is_some() => Some(l),
                     (_, Some(r)) if literal(left) && numeric_rank(&r).is_some() => Some(r),
                     (Some(l), Some(r)) => common_numeric(&l, &r),
@@ -6361,8 +6475,9 @@ fn simd_top_level_const_type(value: &LetStmt) -> Option<String> {
             | Type::Uint16
             | Type::Uint32
             | Type::Uint64
-            | Type::Uint128 => true,
-            Type::Named(name) => matches!(
+            | Type::Uint128
+            | Type::Fixed(_) => true,
+            Type::Named(name) => crate::fixed::FixedFmt::from_name(name).is_some() || matches!(
                 name.as_str(),
                 "int"
                     | "uint"
@@ -6608,9 +6723,10 @@ fn numeric_ty(t: &Type) -> Option<String> {
     match base(t) {
         Type::Int | Type::Uint | Type::Int8 | Type::Int16 | Type::Int32 | Type::Int64
         | Type::Uint8 | Type::Uint16 | Type::Uint32 | Type::Uint64 | Type::Float16 | Type::Float32
-        | Type::Float64 => Some(ty(t)),
+        | Type::Float64 | Type::Fixed(_) => Some(ty(t)),
         Type::Named(n) if matches!(n.as_str(), "int" | "uint" | "float" | "float16" | "float32" | "float64"
-            | "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32" | "uint64") => Some(ty(t)),
+            | "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32" | "uint64")
+            || crate::fixed::FixedFmt::from_name(n).is_some() => Some(ty(t)),
         _ => None,
     }
 }
@@ -6889,6 +7005,26 @@ fn elem_ty(t: &Type) -> String {
         _ => "f64".into(),
     }
 }
+fn fixed_fmt_of_type(t: &Type) -> Option<crate::fixed::FixedFmt> {
+    match base(t) {
+        Type::Fixed(f) => Some(*f),
+        Type::Named(n) => crate::fixed::FixedFmt::from_name(n),
+        _ => None,
+    }
+}
+fn fixed_literal_expr(e: &Expr, fmt: crate::fixed::FixedFmt) -> Option<String> {
+    let raw = match &e.kind {
+        ExprKind::Int(n) => fmt.from_int(*n as i128),
+        ExprKind::Float(f) => fmt.from_f64_literal(*f),
+        ExprKind::UnaryOp(UnaryOp::Neg, inner) => match &inner.kind {
+            ExprKind::Int(n) => fmt.from_int(-(*n as i128)),
+            ExprKind::Float(f) => fmt.from_f64_literal(-*f),
+            _ => None,
+        },
+        _ => return None,
+    };
+    raw.map(|r| format!("{}::from_raw({r})", fmt.rust_name()))
+}
 fn ty(t: &Type) -> String {
     match base(t) {
         Type::Int => "i32".into(),
@@ -6906,6 +7042,7 @@ fn ty(t: &Type) -> String {
         Type::Float64 => "f64".into(),
         Type::Float16 => "half::f16".into(),
         Type::Float32 => "f32".into(),
+        Type::Fixed(f) => f.rust_name(),
         Type::Str => "String".into(),
         Type::Bool => "bool".into(),
         Type::Named(n) => match n.as_str() {
@@ -6927,6 +7064,9 @@ fn ty(t: &Type) -> String {
             "uint128" => "u128".into(),
             "bool" => "bool".into(),
             "Dimension" => "__DeviceDimension".into(),
+            other if crate::fixed::FixedFmt::from_name(other).is_some() => {
+                crate::fixed::FixedFmt::from_name(other).unwrap().rust_name()
+            }
             other if DEVICE_STRUCTS.with(|s| s.borrow().contains(other)) => {
                 format!("__Device_{other}")
             }

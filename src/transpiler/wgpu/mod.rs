@@ -145,6 +145,7 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
         } else { None },
         ..crate::transpiler::kernel_target_base_config()
     };
+    let threading = general_config.threading;
     let general_out = crate::transpiler::transpile_with_config(&renamed_program, general_config);
     // `boring_main` exists either because the user's own `def main():` was renamed to it
     // above (visible as an `Item::Fn` in `renamed_program`), or because the general pass
@@ -154,33 +155,10 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
     // identical derivation -- see `crate::transpiler::detect_boring_main`.
     let uses_unicode = general_out.uses_unicode;
     let (has_boring_main, boring_main_throws) = crate::transpiler::detect_boring_main(&renamed_program, &general_out);
-    // `needs_async_runtime` (see `TranspileOutput`'s doc): some host-side function --
-    // `boring_main` itself, or one of its callees -- uses `task:`/a channel. Unlike
-    // cuda/rocm/metal (plain blocking FFI kernel dispatch, so wrapping their own real
-    // `fn main()` in a tokio runtime is safe -- see `rocm::host`'s `needs_async_runtime`
-    // handling), this backend's entry point (`host::emit_host_rs`'s `async_main`, driven
-    // by `pollster::block_on`, see this module's doc comment) has no tokio executor
-    // running at all. Silently generating `async fn`/`.await` here would compile but
-    // panic the first time it actually ran ("no reactor running") -- exactly the failure
-    // mode `emit_gpu_boring_main` (mod.rs) already refuses at compile time for bare
-    // top-level `task:`/channel usage; this is the same restriction extended to a NAMED
-    // function (`boring_main` or one it calls transitively), which that existing check
-    // can't see since it only looks at top-level statements.
-    let mut async_runtime_errors: Vec<crate::transpiler::TranspileError> = Vec::new();
-    if general_out.needs_async_runtime {
-        async_runtime_errors.push(crate::transpiler::TranspileError::at(
-            "`task`/stream/channel usage isn't supported for the wgpu target yet -- its \
-             generated entry point runs under a minimal `pollster` executor, not a tokio \
-             runtime, so `tokio::spawn`/tokio channels/timers would panic at runtime (\"no \
-             reactor running\") even though this compiles. Move this into a synchronous \
-             function instead, or avoid task/stream/channel usage for now (cuda/rocm/metal/ \
-             simd do support it).".to_string(),
-            0, 0,
-        ));
-    }
+    let needs_async_runtime = general_out.needs_async_runtime;
 
     let requires_f16 = device_wgsl.contains("enable f16;");
-    let (host_rs, host_errors) = host::emit_host_rs(program, &kernel_names, &effective_kernels, &general_out.code, has_boring_main, boring_main_throws, device_wgsl_emulated.is_some(), requires_f16, &general_out.screen_setup_fields);
+    let (host_rs, host_errors) = host::emit_host_rs(program, &kernel_names, &effective_kernels, &general_out.code, has_boring_main, boring_main_throws, device_wgsl_emulated.is_some(), requires_f16, needs_async_runtime, threading, &general_out.screen_setup_fields);
     let mut host_rs = crate::transpiler::emit_kernel::strip_fixed_casts(&host_rs);
     // Fixed-point newtypes the host code uses (docs/fixed-point-types.md): the general pass's
     // spliced code carries its own prelude when it uses any format, only add what is missing.
@@ -198,13 +176,12 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
     }
     let uses_clipboard = crate::transpiler::screen_input::uses_clipboard(&host_rs);
     if uses_clipboard { host_rs.push_str(crate::transpiler::screen_input::CLIPBOARD_RUNTIME); }
-    let mut cargo_toml  = emit_cargo_toml(stem, version, has_screen);
+    let mut cargo_toml  = emit_cargo_toml(stem, version, has_screen, needs_async_runtime);
     if uses_clipboard { cargo_toml.push_str("arboard = \"3\"\n"); }
     if host_rs.contains("fn __boring_ax_tree(") { cargo_toml.push_str(crate::transpiler::screen_input::AX_DEPS); }
 
     let warnings = general_out.warnings;
     let mut errors = general_out.errors;
-    errors.extend(async_runtime_errors);
     errors.extend(fixed_errors.into_iter().map(|m| crate::transpiler::TranspileError::at(m, 0, 0)));
     errors.extend(device_errors);
     errors.extend(device_generic_errors);
@@ -492,14 +469,16 @@ pub(super) fn eval_const_expr(expr: &Expr, subst: &HashMap<String, i64>) -> Opti
 
 // ─── Cargo.toml generation ────────────────────────────────────────────────────
 
-fn emit_cargo_toml(stem: &str, version: &str, has_screen: bool) -> String {
+fn emit_cargo_toml(stem: &str, version: &str, has_screen: bool, needs_async_runtime: bool) -> String {
     // No build.rs needed: WGSL is compiled at runtime via wgpu/naga.
     // No external GPU toolkit required — works on DX12, Vulkan, and Metal.
-    let extra_deps = if has_screen {
-        "winit = \"0.30\"\n"
-    } else {
-        ""
-    };
+    let mut extra_deps = String::new();
+    if has_screen {
+        extra_deps.push_str("winit = \"0.30\"\n");
+    }
+    if needs_async_runtime {
+        extra_deps.push_str("tokio = { version = \"1\", features = [\"full\"] }\n");
+    }
     // The iOS scene delegate (`host::IOS_SCENE_RS`) talks to the Objective-C runtime. Before `[dependencies]`, which stays the
     // last section: `kernel_target_cargo_toml` appends the project's own dependencies to the end of the manifest.
     let ios_deps = if has_screen {

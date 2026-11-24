@@ -2165,13 +2165,7 @@ kernel Scale:
 }
 
 #[test]
-fn atomic_method_call_in_nested_position_is_a_build_error_not_silent_wrong_wgsl() {
-    // Non-atomic min/max/swap/cas only has a real (correct) codegen path when
-    // the whole call is the direct RHS of a `let`/assignment -- WGSL can't
-    // express "read old, mutate, yield old" as a single expression. Buried
-    // inside a larger expression the device emitter leaves an `/* unsupported here: ... */`
-    // marker; the placeholder backstop (`helpers::placeholder_errors`) turns that into a
-    // build error instead of shipping a shader that fails later.
+fn atomic_method_call_in_nested_position_is_hoisted() {
     let bin = env!("CARGO_BIN_EXE_boring");
     let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wgpu_codegen").join("plain_atomic_nested");
     let _ = fs::remove_dir_all(&tmp);
@@ -2187,10 +2181,10 @@ kernel Scale:
         let x = buf[tid].min(5) + 1
 "#).unwrap();
     let result = Command::new(bin).args(["build", "--target", "wgpu"]).arg(&br_file).output().unwrap();
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(!result.status.success(), "build unexpectedly succeeded");
-    assert!(stderr.contains("/* unsupported here:") && stderr.contains(".min(...) needs 'actor'global/'actor'unified"),
-        "expected an error quoting the unsupported-position marker;\ngot:\n{stderr}");
+    assert!(result.status.success(), "build failed:\n{}", String::from_utf8_lossy(&result.stderr));
+    let wgsl = fs::read_to_string(tmp.join("test_wgpu/shaders/main.wgsl")).unwrap();
+    assert!(wgsl.contains("let bp_rmw_hoist_0 = ") && wgsl.contains("= min(bp_rmw_hoist_0, 5);") && wgsl.contains("let x = (bp_rmw_hoist_0 + 1);"),
+        "expected hoisted RMW in WGSL;\ngot:\n{wgsl}");
 }
 
 // ─── Host-side codegen for `Type::LabeledArray` fields (regressions found ───
@@ -5191,9 +5185,10 @@ mut [T]'kernel'unified rm = [T.fromRaw(0) for ..<N]
 mut [T]'kernel'unified mem = [T.fromRaw(0) for ..<N]
 mut [int32]'kernel'unified ints = [0 for ..<N]
 {neg_decl}
-for i in 0..<N:
-    a[i] = T.fromRaw({raw_a})
-    b[i] = T.fromRaw({raw_b})
+with a, b:
+    for i in 0..<N:
+        a[i] = T.fromRaw({raw_a})
+        b[i] = T.fromRaw({raw_b})
 
 kernel K:
     let [T]'unified a
@@ -5436,8 +5431,9 @@ mut [ufixed8_8]'kernel'unified t = [0.0 as ufixed8_8 for ..<N]
 mut [int32]'kernel'unified ints = [0 for ..<N]
 mut [float32]'kernel'unified flts = [0.0 as float32 for ..<N]
 mut [int32]'kernel'unified cmp = [0 for ..<N]
-for i in 0..<N:
-    a[i] = ((i as fixed32_32) - 3) * 1.75 + 0.0009765625
+with a:
+    for i in 0..<N:
+        a[i] = ((i as fixed32_32) - 3) * 1.75 + 0.0009765625
 
 kernel C:
     let fixed32_32 k
@@ -6107,5 +6103,42 @@ req update_direct_if(mut DecoderBlockState s, [float32]'kernel'unified new_k, bo
     assert!(!rs.contains("BoringKernelArg::Host({"), "{rs}");
     assert!(!rs.contains("__boring_gpu_copy_d2h::<f32>"), "should not perform D2H readback:\n{rs}");
     assert!(rs.contains("s.cache_k = {"), "{rs}");
+}
+
+#[test]
+fn task_concurrency_emits_tokio_runtime_on_wgpu() {
+    let bin = env!("CARGO_BIN_EXE_boring");
+    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wgpu_codegen").join("task_tokio");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let br_file = tmp.join("test.br");
+    fs::write(&br_file, r#"
+kernel Scale:
+    mut [float32]'unified buf
+    init([float32]'unified data):
+        buf = data
+    def ():
+        let i = .thread.x
+        buf[i] = buf[i] * 2.0
+
+int worker(int x):
+    x + 1
+
+def main():
+    let t = task: worker(41)
+    mut data = [1.0 as float32, 2.0 as float32]
+    mut k = Scale(data)
+    kernel:
+        k(block = 2)
+    let r = wait t
+    print "{r}"
+"#).unwrap();
+    let result = Command::new(bin).args(["build", "--target", "wgpu"]).arg(&br_file).output().unwrap();
+    assert!(result.status.success(), "build failed:\n{}", String::from_utf8_lossy(&result.stderr));
+    let rs = fs::read_to_string(tmp.join("test_wgpu/src/main.rs")).unwrap();
+    let toml = fs::read_to_string(tmp.join("test_wgpu/Cargo.toml")).unwrap();
+    assert!(rs.contains("#[tokio::main]") && rs.contains("async_main().await;") && rs.contains("boring_main().await;"),
+        "expected tokio::main and async_main().await;\ngot:\n{rs}");
+    assert!(toml.contains("tokio = "), "expected tokio dep in Cargo.toml;\ngot:\n{toml}");
 }
 

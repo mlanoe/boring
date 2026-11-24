@@ -16,11 +16,12 @@ mut [fixed32_32]'kernel'unified q = [0.0 as fixed32_32 for ..<N]
 mut [fixed48_16]'kernel'unified w = [0.0 as fixed48_16 for ..<N]
 mut [ufixed32_32]'kernel'unified u = [0.0 as ufixed32_32 for ..<N]
 mut [int]'kernel'unified raws = [0 for ..<N]
-for i in 0..<N:
-    a[i] = (i as fixed32_32) * 12345.678901 - 1.000000000123 * (i as fixed32_32) * (i as fixed32_32) - 7.25
-    if i % 2 == 1:
-        a[i] = 0.0 as fixed32_32 - a[i] * 3.3333333333
-    b[i] = (i as fixed32_32) * 0.7654321098 + 0.3333333333
+with a, b:
+    for i in 0..<N:
+        a[i] = (i as fixed32_32) * 12345.678901 - 1.000000000123 * (i as fixed32_32) * (i as fixed32_32) - 7.25
+        if i % 2 == 1:
+            a[i] = 0.0 as fixed32_32 - a[i] * 3.3333333333
+        b[i] = (i as fixed32_32) * 0.7654321098 + 0.3333333333
 
 kernel Fx64:
     let [fixed32_32]'unified a
