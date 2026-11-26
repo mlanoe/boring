@@ -759,6 +759,36 @@ print "{k64.buf[1]} {k32.buf[1]}"
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn multi_target_wgpu_runs_dynamic_block_sizes() {
+    let dir = project("dyn_block");
+    std::fs::write(source(&dir), r#"
+kernel Bump:
+    mut [float32]'unified buf
+    init([float32]'unified data):
+        buf = data
+    def ():
+        buf[.thread.x] = buf[.thread.x] + 1.0
+
+mut k = Bump([0.0 as float32, 0.0, 0.0, 0.0])
+var bs = 2
+kernel:
+    k(block = bs, grid = 1)
+bs = 4
+kernel:
+    k(block = bs, grid = 1)
+print "{k.buf[0]} {k.buf[3]}"
+"#).unwrap();
+    let out = build(&dir, "wgpu,simd");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let wgsl = std::fs::read_to_string(root(&dir).join("shaders/main.wgsl")).unwrap();
+    assert!(wgsl.contains("override bp_bx_bump: u32 = "), "expected override workgroup_size:\n{wgsl}");
+    let cache = dir.join("cache");
+    let (stdout, _) = run_crate(&dir, &cache, &[("BORING_BACKEND", "wgpu,simd")]);
+    assert_eq!(stdout.trim(), "2 1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const GPU_KINDS: &str = r#"
 kernel Bump:
     mut [float32]'unified buf

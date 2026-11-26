@@ -415,12 +415,35 @@ pub(crate) fn kernel_touching_fn_names(program: &Program, kernel_names: &std::co
 /// double-define the struct/impl block. Not exercised by this codebase's own
 /// `.br` corpus (every kernel-touching construct here is a free function), so
 /// this exists purely as a safety check, not a fully-engineered dual path.
+#[allow(dead_code)]
 pub(crate) fn kernel_touching_struct_names(program: &Program, kernel_names: &std::collections::HashSet<String>) -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     for item in &program.items {
         if let Item::Struct(s) = item {
             if s.methods.iter().any(|m| stmts_touch_kernel(&m.body, kernel_names)) {
                 out.insert(s.name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// For each struct in `program`, the set of its method names whose body constructs or launches a kernel.
+pub(crate) fn kernel_touching_struct_methods(
+    program: &Program,
+    kernel_names: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
+    let mut out = std::collections::HashMap::new();
+    for item in &program.items {
+        if let Item::Struct(s) = item {
+            let mut methods = std::collections::HashSet::new();
+            for m in &s.methods {
+                if stmts_touch_kernel(&m.body, kernel_names) {
+                    methods.insert(m.name.clone());
+                }
+            }
+            if !methods.is_empty() {
+                out.insert(s.name.clone(), methods);
             }
         }
     }
@@ -576,6 +599,74 @@ pub(crate) fn strip_top_level_fns(code: &str, names: &std::collections::HashSet<
             }
             i += end_offset;
             continue;
+        }
+        out.push_str(line);
+        i = line_end;
+    }
+    out
+}
+
+/// Strips just the named methods inside `impl <StructName>` blocks from `general_out.code`,
+/// leaving the struct definition and all non-kernel-touching methods intact.
+pub(crate) fn strip_struct_methods(
+    code: &str,
+    targets: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+) -> String {
+    if targets.is_empty() { return code.to_string(); }
+    let mut out = String::with_capacity(code.len());
+    let mut i = 0;
+    let mut active_impl: Option<(&std::collections::HashSet<String>, i32)> = None;
+    let mut brace_depth = 0i32;
+    while i < code.len() {
+        let line_end = code[i..].find('\n').map(|p| i + p + 1).unwrap_or(code.len());
+        let line = &code[i..line_end];
+        let trimmed = line.trim_start();
+        if active_impl.is_none() {
+            for (struct_name, methods) in targets {
+                if trimmed == format!("impl {struct_name} {{")
+                    || trimmed.starts_with(&format!("impl {struct_name} {{"))
+                {
+                    active_impl = Some((methods, brace_depth));
+                    break;
+                }
+            }
+        }
+        if let Some((methods, impl_base_depth)) = active_impl {
+            let is_method = brace_depth == impl_base_depth + 1
+                && methods.iter().any(|m| {
+                    trimmed.starts_with(&format!("fn {m}(")) || trimmed.starts_with(&format!("pub fn {m}("))
+                });
+            if is_method {
+                let rest = &code[i..];
+                let mut depth = 0i32;
+                let mut seen_open = false;
+                let mut end_offset = rest.len();
+                for (off, ch) in rest.char_indices() {
+                    if ch == '{' { depth += 1; seen_open = true; }
+                    if ch == '}' {
+                        depth -= 1;
+                        if seen_open && depth == 0 {
+                            let after = &rest[off + 1..];
+                            end_offset = after.find('\n').map(|p| off + 1 + p + 1).unwrap_or(rest.len());
+                            break;
+                        }
+                    }
+                }
+                i += end_offset;
+                continue;
+            }
+            for ch in line.chars() {
+                if ch == '{' { brace_depth += 1; }
+                if ch == '}' { brace_depth -= 1; }
+            }
+            if brace_depth <= impl_base_depth {
+                active_impl = None;
+            }
+        } else {
+            for ch in line.chars() {
+                if ch == '{' { brace_depth += 1; }
+                if ch == '}' { brace_depth -= 1; }
+            }
         }
         out.push_str(line);
         i = line_end;

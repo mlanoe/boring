@@ -2437,3 +2437,23 @@ def main() throws:
     assert!(rs.contains("run_model(&(x))?"), "{rs}");
     assert!(!rs.contains("run_model(BoringKernelArg::Host("), "{rs}");
 }
+
+#[test]
+fn struct_with_kernel_touching_method_compiles() {
+    let (_, rs) = cuda_codegen("struct_kernel_method", r#"
+kernel Bump:
+    mut [float32]'unified buf
+    init([float32]'unified data):
+        buf = data
+    def ():
+        buf[.thread.x] = buf[.thread.x] + 1.0
+
+struct Runner:
+    float32 scale
+    req run([float32]'kernel'unified data):
+        mut k = Bump(data)
+        kernel:
+            k(block = 2, grid = 1)
+"#);
+    assert!(rs.contains("impl Runner {") && rs.contains("fn run("), "expected impl Runner with run method;\ngot:\n{rs}");
+}

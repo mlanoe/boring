@@ -20,10 +20,20 @@ use crate::transpiler::helpers::{
 /// shared-memory-emulated mapping, for adapters lacking `wgpu::Features::SUBGROUP`
 /// (see `WarpMode`). The host (`host::emit_host_rs`) chooses between them at
 /// runtime by querying that feature.
+#[cfg(test)]
 pub(super) fn emit_device_wgsl(
     program: &Program,
     effective_kernels: &[crate::ast::KernelDecl],
     kernel_consts: &super::KernelConstsMap,
+) -> (String, Option<String>, Vec<TranspileError>) {
+    emit_device_wgsl_with_override(program, effective_kernels, kernel_consts, false)
+}
+
+pub(super) fn emit_device_wgsl_with_override(
+    program: &Program,
+    effective_kernels: &[crate::ast::KernelDecl],
+    kernel_consts: &super::KernelConstsMap,
+    use_override: bool,
 ) -> (String, Option<String>, Vec<TranspileError>) {
     let uses_warp = effective_kernels.iter().any(super::kernel_uses_gpu_warp);
 
@@ -32,6 +42,7 @@ pub(super) fn emit_device_wgsl(
     let effective_kernels = &specialised_kernels[..];
 
     let mut real = DeviceEmitter::new(WarpMode::Real);
+    real.use_override = use_override;
     real.program_uses_warp = uses_warp;
     real.gpu_array_presets = presets.clone();
     real.emit_program(program, effective_kernels, kernel_consts);
@@ -592,6 +603,7 @@ struct DeviceEmitter {
     pub errors: Vec<TranspileError>,
     /// Real-subgroup vs. shared-memory-emulated `.warp.*` codegen (see `WarpMode`).
     mode: WarpMode,
+    use_override: bool,
     /// Set once per program by `emit_device_wgsl`: does any kernel in this
     /// program use `.warp.*`? Gates the `enable subgroups;` directive (`Real`
     /// mode) and whether any per-kernel warp scaffolding is emitted at all.
@@ -667,6 +679,7 @@ impl DeviceEmitter {
             block_sizes: std::collections::HashMap::new(),
             errors: vec![],
             mode,
+            use_override: false,
             program_uses_warp: false,
             warp_tmp_counter: 0,
             current_kernel_consts: std::collections::HashMap::new(),
@@ -1203,7 +1216,16 @@ impl DeviceEmitter {
         let (bx, by, bz) = self.block_sizes.get(&decl.name)
             .or_else(|| self.block_sizes.get(&decl.name.to_lowercase()))
             .copied().unwrap_or((1, 1, 1));
-        self.line(&format!("@compute @workgroup_size({bx}, {by}, {bz})"));
+        let k_ov = decl.name.to_lowercase();
+        let emit_override = self.use_override && self.mode == WarpMode::Real;
+        if emit_override {
+            self.line(&format!("override bp_bx_{k_ov}: u32 = {bx}u;"));
+            self.line(&format!("override bp_by_{k_ov}: u32 = {by}u;"));
+            self.line(&format!("override bp_bz_{k_ov}: u32 = {bz}u;"));
+            self.line(&format!("@compute @workgroup_size(bp_bx_{k_ov}, bp_by_{k_ov}, bp_bz_{k_ov})"));
+        } else {
+            self.line(&format!("@compute @workgroup_size({bx}, {by}, {bz})"));
+        }
         self.line(&format!("fn {}(", fn_name));
         self.indent += 1;
         self.line("@builtin(local_invocation_id) bp_tid:  vec3<u32>,");
@@ -1226,7 +1248,11 @@ impl DeviceEmitter {
         self.indent -= 1;
         self.line(") {");
         self.indent += 1;
-        self.line(&format!("let bp_bdim = vec3<u32>({bx}u, {by}u, {bz}u);"));
+        if emit_override {
+            self.line(&format!("let bp_bdim = vec3<u32>(bp_bx_{k_ov}, bp_by_{k_ov}, bp_bz_{k_ov});"));
+        } else {
+            self.line(&format!("let bp_bdim = vec3<u32>({bx}u, {by}u, {bz}u);"));
+        }
         if uses_warp && self.mode == WarpMode::Emulated {
             self.line(&format!("let bp_wsize: u32 = {}u;", EMULATED_WARP_SIZE));
             self.line(&format!("let bp_lane: u32 = bp_lidx % {}u;", EMULATED_WARP_SIZE));

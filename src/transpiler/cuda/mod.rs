@@ -178,34 +178,7 @@ fn transpile_cuda_impl(program: &Program, stem: &str, version: &str, tensor_conf
 
     // See this module's doc comment for the full splice architecture.
     let kernel_touching = crate::transpiler::kernel_touching_fn_names(program, &kernel_names_set);
-    let kernel_touching_structs = crate::transpiler::kernel_touching_struct_names(program, &kernel_names_set);
-    // Previously just an `eprintln!` warning, then silent fall-through to the old
-    // by-value parameter behavior -- exactly the pattern documented (this module's
-    // doc comment, and `kernel_touching_struct_names`'s own doc) as the historical
-    // cause of `E0382`/`E0308` build failures in the *generated* Rust (structs/enums
-    // that need to move by reference instead get passed by value). A build that is
-    // going to fail should fail here, in `boring build`, with a clear reason -- not
-    // downstream in `cargo build` on code the user never wrote. Promoted to a hard
-    // error, accumulated into the same `errors` this backend already surfaces
-    // instead of writing out `host_rs`/`device_cu` (see `CudaOutput::errors`'s doc).
-    let struct_errors: Vec<crate::transpiler::TranspileError> = program.items.iter()
-        .filter_map(|item| match item {
-            Item::Struct(s) if kernel_touching_structs.contains(&s.name) => {
-                Some(crate::transpiler::TranspileError::at_line(
-                    format!(
-                        "struct `{}` has a kernel-touching method -- the CUDA backend's \
-                         general-pipeline splice doesn't support this combination (see \
-                         cuda::mod's doc comment and `kernel_touching_struct_names`); \
-                         rewrite the kernel-touching logic as a free function instead of \
-                         a struct method",
-                        s.name
-                    ),
-                    s.line,
-                ))
-            }
-            _ => None,
-        })
-        .collect();
+    let struct_methods = crate::transpiler::kernel_touching_struct_methods(program, &kernel_names_set);
 
     // Bare top-level kernel construction/dispatch (no enclosing `def main():` —
     // e.g. `examples/vector_add_gpu.br`'s `mut k = VectorAdd(...); kernel:
@@ -242,6 +215,7 @@ fn transpile_cuda_impl(program: &Program, stem: &str, version: &str, tensor_conf
         if n == "main" { "boring_main".to_string() } else { n.clone() }
     }).collect();
     let general_code = crate::transpiler::strip_top_level_fns(&general_out.code, &strip_names);
+    let general_code = crate::transpiler::strip_struct_methods(&general_code, &struct_methods);
     // The general pipeline unconditionally emits its own `use std::sync::Arc;`
     // whenever the "plain" code needs it (e.g. `Arc<str>` strings) -- this
     // backend's own prelude (`host::emit_prelude`) ALSO imports `Arc` (needed
@@ -253,7 +227,7 @@ fn transpile_cuda_impl(program: &Program, stem: &str, version: &str, tensor_conf
 
     crate::transpiler::helpers::clear_reported_errors();
     let host_rs = host::emit_host_rs(
-        program, &kernel_names, &kernel_touching, &general_code,
+        program, &kernel_names, &kernel_touching, &struct_methods, &general_code,
         has_boring_main, boring_main_throws, top_level_kernel_touching, min_arch,
         general_out.needs_async_runtime, threading,
     );
@@ -281,7 +255,6 @@ fn transpile_cuda_impl(program: &Program, stem: &str, version: &str, tensor_conf
     errors.extend(device_errors);
     errors.extend(device_generic_errors);
     errors.extend(generic_errors);
-    errors.extend(struct_errors);
     errors.extend(tensor_host.errors);
     errors.extend(crate::transpiler::helpers::take_reported_errors());
     // Backstop against silently dropped code (see `helpers::PLACEHOLDER_MARKERS`).

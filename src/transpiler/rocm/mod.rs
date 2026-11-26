@@ -164,34 +164,7 @@ fn transpile_rocm_impl(program: &Program, stem: &str, version: &str, tensor_conf
 
     // See this module's doc comment for the full splice architecture.
     let kernel_touching = crate::transpiler::kernel_touching_fn_names(program, &kernel_names_set);
-    let kernel_touching_structs = crate::transpiler::kernel_touching_struct_names(program, &kernel_names_set);
-    // Previously just an `eprintln!` warning, then silent fall-through to the old
-    // by-value parameter behavior -- exactly the pattern documented (this module's
-    // doc comment, and `kernel_touching_struct_names`'s own doc) as the historical
-    // cause of `E0382`/`E0308` build failures in the *generated* Rust (structs/enums
-    // that need to move by reference instead get passed by value). A build that is
-    // going to fail should fail here, in `boring build`, with a clear reason -- not
-    // downstream in `cargo build` on code the user never wrote. Promoted to a hard
-    // error, accumulated into the same `errors` this backend already surfaces
-    // instead of writing out `host_rs`/`device_hip` (see `RocmOutput::errors`'s doc).
-    let struct_errors: Vec<crate::transpiler::TranspileError> = program.items.iter()
-        .filter_map(|item| match item {
-            Item::Struct(s) if kernel_touching_structs.contains(&s.name) => {
-                Some(crate::transpiler::TranspileError::at_line(
-                    format!(
-                        "struct `{}` has a kernel-touching method -- the ROCm backend's \
-                         general-pipeline splice doesn't support this combination (see \
-                         rocm::mod's doc comment and `kernel_touching_struct_names`); \
-                         rewrite the kernel-touching logic as a free function instead of \
-                         a struct method",
-                        s.name
-                    ),
-                    s.line,
-                ))
-            }
-            _ => None,
-        })
-        .collect();
+    let struct_methods = crate::transpiler::kernel_touching_struct_methods(program, &kernel_names_set);
 
     // Bare top-level kernel construction/dispatch — see `cuda::mod`'s identical
     // doc comment for why this can't go through the general-pipeline splice.
@@ -239,6 +212,7 @@ fn transpile_rocm_impl(program: &Program, stem: &str, version: &str, tensor_conf
         if n == "main" { "boring_main".to_string() } else { n.clone() }
     }).collect();
     let general_code = crate::transpiler::strip_top_level_fns(&general_out.code, &strip_names);
+    let general_code = crate::transpiler::strip_struct_methods(&general_code, &struct_methods);
     // This backend's own prelude (`host::emit_prelude`) needs `Arc` for
     // `Arc<HipContext>`/`Arc<HipStream>` -- same duplicate-import fix as
     // `cuda::mod` (see its identical comment); the general pass's own
@@ -247,7 +221,7 @@ fn transpile_rocm_impl(program: &Program, stem: &str, version: &str, tensor_conf
 
     crate::transpiler::helpers::clear_reported_errors();
     let host_rs = host::emit_host_rs(
-        program, &kernel_names, &kernel_touching, &general_code,
+        program, &kernel_names, &kernel_touching, &struct_methods, &general_code,
         has_boring_main, boring_main_throws, top_level_kernel_touching, rocblas, &general_out.screen_setup_fields,
         general_out.needs_async_runtime, threading,
     );
@@ -270,7 +244,6 @@ fn transpile_rocm_impl(program: &Program, stem: &str, version: &str, tensor_conf
     errors.extend(device_errors);
     errors.extend(device_generic_errors);
     errors.extend(generic_errors);
-    errors.extend(struct_errors);
     errors.extend(tensor_host.errors);
     errors.extend(crate::transpiler::helpers::take_reported_errors());
     // Backstop against silently dropped code (see `helpers::PLACEHOLDER_MARKERS`).

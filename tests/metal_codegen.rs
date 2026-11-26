@@ -6174,3 +6174,23 @@ kernel I64:
     assert!(msl.contains("device const int64_t* a") && msl.contains("device uint64_t* b"),
         "expected int64_t and uint64_t params;\ngot:\n{msl}");
 }
+
+#[test]
+fn struct_with_kernel_touching_method_compiles() {
+    let (_, rs) = metal_codegen("struct_kernel_method", r#"
+kernel Bump:
+    mut [float32]'unified buf
+    init([float32]'unified data):
+        buf = data
+    def ():
+        buf[.thread.x] = buf[.thread.x] + 1.0
+
+struct Runner:
+    float32 scale
+    req run([float32]'kernel'unified data):
+        mut k = Bump(data)
+        kernel:
+            k(block = 2, grid = 1)
+"#);
+    assert!(rs.contains("impl Runner {") && rs.contains("fn run("), "expected impl Runner with run method;\ngot:\n{rs}");
+}

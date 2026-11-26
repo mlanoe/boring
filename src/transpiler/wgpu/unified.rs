@@ -15,6 +15,7 @@ pub(super) fn adapters(
     block_sizes: &std::collections::HashMap<String, (u32, u32, u32)>,
     needs_subgroups: bool,
     needs_f16: bool,
+    use_override: bool,
 ) -> (String, Vec<(String, Vec<RouteField>)>) {
     let mut out = String::new();
     out.push_str("\n// ---- multi-target adapters ----\n");
@@ -27,7 +28,7 @@ pub(super) fn adapters(
         }
         let Some(fields) = route_fields(k) else { continue };
         let (bx, by, bz) = block_sizes.get(&k.name).or_else(|| block_sizes.get(&k.name.to_lowercase())).copied().unwrap_or((1, 1, 1));
-        out.push_str(&adapter_fn(k, &fields, (bx, by, bz)));
+        out.push_str(&adapter_fn(k, &fields, (bx, by, bz), use_override && !needs_subgroups));
         routes.push((k.name.clone(), fields));
     }
     (out, routes)
@@ -59,7 +60,7 @@ fn init_fn(needs_subgroups: bool, needs_f16: bool) -> String {
     )
 }
 
-fn adapter_fn(k: &KernelDecl, fields: &[RouteField], block: (u32, u32, u32)) -> String {
+fn adapter_fn(k: &KernelDecl, fields: &[RouteField], block: (u32, u32, u32), dynamic_block: bool) -> String {
     let (bx, by, bz) = block;
     let name = &k.name;
     // A kernel with a `Dimension` field is constructed with its size (grid-sized buffers).
@@ -67,14 +68,20 @@ fn adapter_fn(k: &KernelDecl, fields: &[RouteField], block: (u32, u32, u32)) -> 
         Some(i) => format!("{name}::new(args[{i}].as_dim()[0] as i32, args[{i}].as_dim()[1] as i32, __boring_gpu_device(), __boring_gpu_queue())"),
         None => format!("{name}::new(__boring_gpu_device(), __boring_gpu_queue())"),
     };
+    let block_check = if dynamic_block {
+        String::new()
+    } else {
+        format!(
+            "    // The workgroup size is fixed in the shader at build time, from the kernel's launch site.\n\
+             if block != [{bx}, {by}, {bz}] {{\n\
+                 return Err(Box::new(crate::unified::Unsupported(format!(\"block {{:?}}, this build is fixed to [{bx}, {by}, {bz}]\", block))));\n\
+             }}\n"
+        )
+    };
     let mut s = format!(
         "static __BORING_STORE_{name}: std::sync::Mutex<Option<std::collections::HashMap<u64, crate::unified::AssertSend<{name}>>>> = std::sync::Mutex::new(None);
 pub fn __boring_unified_{name}(id: u64, args: &mut [crate::unified::Arg<'_>], upload: &[bool], grid: [u32; 3], block: [u32; 3]) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{
-    // The workgroup size is fixed in the shader at build time, from the kernel's launch site.
-    if block != [{bx}, {by}, {bz}] {{
-        return Err(Box::new(crate::unified::Unsupported(format!(\"block {{:?}}, this build is fixed to [{bx}, {by}, {bz}]\", block))));
-    }}
-    let mut store = __BORING_STORE_{name}.lock().unwrap();
+{block_check}    let mut store = __BORING_STORE_{name}.lock().unwrap();
     let instances = store.get_or_insert_with(Default::default);
     if !instances.contains_key(&id) {{
         // A kernel the device rejects (a shader it cannot validate) is not an error of the
@@ -100,7 +107,11 @@ pub fn __boring_unified_{name}(id: u64, args: &mut [crate::unified::Arg<'_>], up
             s.push_str(&format!("    k.{} = args[{i}].{}();\n", f.name, f.accessor()));
         }
     }
-    s.push_str("    k.dispatch(grid[0], grid[1], grid[2])?;\n    Ok(())\n}\n");
+    if dynamic_block {
+        s.push_str("    k.dispatch_block(grid[0], grid[1], grid[2], block[0], block[1], block[2])?;\n    Ok(())\n}\n");
+    } else {
+        s.push_str("    k.dispatch(grid[0], grid[1], grid[2])?;\n    Ok(())\n}\n");
+    }
     // Copy one buffer back to the CPU host.
     s.push_str(&format!(
         "pub fn __boring_unified_read_{name}(id: u64, index: usize, out: &mut crate::unified::Arg<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{

@@ -24,6 +24,7 @@ pub(super) fn emit_host_rs(
     requires_f16: bool,
     needs_async_runtime: bool,
     threading: crate::transpiler::ThreadingMode,
+    use_override: bool,
     screen_setup_fields: &[(String, String)],
 ) -> (String, Vec<TranspileError>) {
     let mut e = HostEmitter::new(program, kernel_names, effective_kernels, general_code, has_boring_main, boring_main_throws);
@@ -31,6 +32,7 @@ pub(super) fn emit_host_rs(
     e.requires_f16 = requires_f16;
     e.needs_async_runtime = needs_async_runtime;
     e.threading = threading;
+    e.use_override = use_override;
     e.setup_fields = screen_setup_fields.to_vec();
     e.emit();
     let pending = std::mem::take(&mut *e.expr_errors.borrow_mut());
@@ -65,6 +67,7 @@ struct HostEmitter<'a> {
     boring_main_throws: bool,
     needs_async_runtime: bool,
     threading: crate::transpiler::ThreadingMode,
+    use_override: bool,
     /// The `kernel.field_buf` the loop presents (`screen.present(k.pixels)`), as a path on `__App`.
     screen_pixels_buf: String,
     /// Loop variables of `for k in screen.key_events:` in scope (`Arc<str>`s: passed by clone).
@@ -114,7 +117,7 @@ impl<'a> HostEmitter<'a> {
             }
             false
         });
-        Self { out: String::new(), program, kernel_names, effective_kernels, has_screen, in_method: false, general_code, tenv: crate::transpiler::host_types::HostTypeEnv::from_program(program), has_boring_main, boring_main_throws, needs_async_runtime: false, threading: crate::transpiler::ThreadingMode::Multi, has_emulated_shader: false, requires_f16: false, setup_fields: Vec::new(), frame_locals: Default::default(), frame_local_types: Default::default(), screen_pixels_buf: String::new(), event_vars: Default::default(), errors: Vec::new(), expr_errors: Default::default() }
+        Self { out: String::new(), program, kernel_names, effective_kernels, has_screen, in_method: false, general_code, tenv: crate::transpiler::host_types::HostTypeEnv::from_program(program), has_boring_main, boring_main_throws, needs_async_runtime: false, threading: crate::transpiler::ThreadingMode::Multi, use_override: false, has_emulated_shader: false, requires_f16: false, setup_fields: Vec::new(), frame_locals: Default::default(), frame_local_types: Default::default(), screen_pixels_buf: String::new(), event_vars: Default::default(), errors: Vec::new(), expr_errors: Default::default() }
     }
 
     fn line(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
@@ -308,6 +311,12 @@ impl<'a> HostEmitter<'a> {
             "static {}_PIPELINE: std::sync::OnceLock<std::sync::Arc<wgpu::ComputePipeline>> = std::sync::OnceLock::new();",
             name.to_uppercase()
         ));
+        if self.use_override && !self.has_emulated_shader {
+            self.line(&format!(
+                "static {}_PIPELINE_CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(u32, u32, u32), std::sync::Arc<wgpu::ComputePipeline>>>> = std::sync::OnceLock::new();",
+                name.to_uppercase()
+            ));
+        }
         self.blank();
 
         // Params struct (scalars + Dimension fields for uniform buffer).
@@ -709,7 +718,41 @@ impl<'a> HostEmitter<'a> {
         let params_fields: Vec<&KernelFieldDecl> = decl.fields.iter()
             .filter(|f| is_params_field(f)).collect();
 
-        self.line("    fn dispatch(&self, gx: u32, gy: u32, gz: u32) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {");
+        if self.use_override && !self.has_emulated_shader {
+            let k_ov = name.to_lowercase();
+            self.line("    fn dispatch(&self, gx: u32, gy: u32, gz: u32) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {");
+            self.line("        self.dispatch_with_pipeline(&self.pipeline, gx, gy, gz)");
+            self.line("    }");
+            self.line("    fn dispatch_block(&self, gx: u32, gy: u32, gz: u32, bx: u32, by: u32, bz: u32) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {");
+            self.line(&format!("        let cache = {}_PIPELINE_CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));", name.to_uppercase()));
+            self.line("        let pipeline = {");
+            self.line("            let mut guard = cache.lock().unwrap();");
+            self.line("            if let Some(p) = guard.get(&(bx, by, bz)) {");
+            self.line("                std::sync::Arc::clone(p)");
+            self.line("            } else {");
+            self.line("                let shader = __BORING_SHADER_MODULE.get().expect(\"shader module initialized\");");
+            self.line("                let bgl = self.pipeline.get_bind_group_layout(0);");
+            self.line("                let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl], push_constant_ranges: &[] });");
+            self.line(&format!("                let constants = [(\"bp_bx_{k_ov}\", bx as f64), (\"bp_by_{k_ov}\", by as f64), (\"bp_bz_{k_ov}\", bz as f64)];"));
+            self.line("                let p = std::sync::Arc::new(self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {");
+            self.line("                    label: None,");
+            self.line("                    layout: Some(&layout),");
+            self.line("                    module: shader,");
+            self.line(&format!("                    entry_point: Some(\"{name}_main\"),"));
+            self.line("                    compilation_options: wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() },");
+            self.line("                    cache: None,");
+            self.line("                }));");
+            self.line("                guard.insert((bx, by, bz), std::sync::Arc::clone(&p));");
+            self.line("                p");
+            self.line("            }");
+            self.line("        };");
+            self.line("        self.dispatch_with_pipeline(&pipeline, gx, gy, gz)");
+            self.line("    }");
+            self.line("    fn dispatch_with_pipeline(&self, pipeline: &wgpu::ComputePipeline, gx: u32, gy: u32, gz: u32) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {");
+        } else {
+            self.line("    fn dispatch(&self, gx: u32, gy: u32, gz: u32) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {");
+            self.line("        let pipeline = &self.pipeline;");
+        }
         // Validation errors (e.g. a workgroup count/size the device rejects)
         // are checked synchronously by `dispatch_workgroups` while the compute
         // pass is being encoded, below -- before this scope closes. No
@@ -766,7 +809,7 @@ impl<'a> HostEmitter<'a> {
         self.line("        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });");
         self.line("        {");
         self.line("            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });");
-        self.line("            cpass.set_pipeline(&self.pipeline);");
+        self.line("            cpass.set_pipeline(pipeline);");
         self.line("            cpass.set_bind_group(0, &self.bind_group, &[]);");
         self.line("            cpass.dispatch_workgroups(gx, gy, gz);");
         self.line("        }");

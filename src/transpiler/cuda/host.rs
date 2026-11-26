@@ -17,6 +17,7 @@ pub(super) fn emit_host_rs(
     program: &Program,
     kernel_names: &[String],
     kernel_touching: &std::collections::HashSet<String>,
+    struct_methods: &std::collections::HashMap<String, std::collections::HashSet<String>>,
     general_code: &str,
     has_boring_main: bool,
     boring_main_throws: bool,
@@ -27,7 +28,7 @@ pub(super) fn emit_host_rs(
 ) -> String {
     let mut e = HostEmitter::new(kernel_names);
     e.min_arch = min_arch;
-    e.emit_program(program, kernel_names, kernel_touching, general_code, has_boring_main, boring_main_throws, top_level_kernel_touching, needs_async_runtime, threading);
+    e.emit_program(program, kernel_names, kernel_touching, struct_methods, general_code, has_boring_main, boring_main_throws, top_level_kernel_touching, needs_async_runtime, threading);
     e.out
 }
 
@@ -454,6 +455,7 @@ impl HostEmitter {
         program: &Program,
         kernel_names: &[String],
         kernel_touching: &std::collections::HashSet<String>,
+        struct_methods: &std::collections::HashMap<String, std::collections::HashSet<String>>,
         general_code: &str,
         has_boring_main: bool,
         boring_main_throws: bool,
@@ -599,6 +601,20 @@ impl HostEmitter {
                         self.emit_fn(&renamed, None);
                     } else {
                         self.emit_fn(f, None);
+                    }
+                }
+                Item::Struct(s) => {
+                    if let Some(methods) = struct_methods.get(&s.name) {
+                        self.blank();
+                        self.line(&format!("impl {} {{", s.name));
+                        self.indent += 1;
+                        for m in &s.methods {
+                            if methods.contains(&m.name) {
+                                self.emit_fn(m, Some(&s.name));
+                            }
+                        }
+                        self.indent -= 1;
+                        self.line("}");
                     }
                 }
                 _ => {}
