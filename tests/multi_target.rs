@@ -682,6 +682,48 @@ fn backends_lists_what_the_program_can_use() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn backends_exposes_hardware_capabilities() {
+    let dir = project("backends_caps");
+    std::fs::write(source(&dir), r#"
+kernel Bump:
+    mut [float32]'unified buf
+    init([float32]'unified data):
+        buf = data
+    def ():
+        buf[.thread.x] = buf[.thread.x] + 1.0
+
+mut k = Bump([1.0 as float32, 2.0])
+kernel:
+    k(block = 2, grid = 1)
+for b in kernel.backends():
+    print "{b.name} {b.vendor} {b.simd_isa} lanes={b.simd_lanes} threads={b.cpu_threads} f16={b.has_f16} f64={b.has_f64} i64={b.has_i64} uni={b.has_unified_memory}"
+"#).unwrap();
+
+    // 1. Interpreter
+    let interpreted = Command::new(env!("CARGO_BIN_EXE_boring")).arg("run").arg(source(&dir)).output().unwrap();
+    assert!(interpreted.status.success(), "{}", String::from_utf8_lossy(&interpreted.stderr));
+    let interp_out = String::from_utf8_lossy(&interpreted.stdout);
+    assert!(interp_out.contains("cpu cpu interpreter lanes=1") && interp_out.contains("f16=true f64=true i64=true uni=true"), "{interp_out}");
+
+    // 2. Single-target SIMD
+    let simd_out = build(&dir, "simd");
+    assert!(simd_out.status.success(), "{}", String::from_utf8_lossy(&simd_out.stderr));
+    let single_bin = dir.join("backends_caps_simd");
+    let exe = Command::new("cargo").args(["run", "--quiet"]).current_dir(&single_bin).output().unwrap();
+    assert!(exe.status.success(), "{}", String::from_utf8_lossy(&exe.stderr));
+    let simd_stdout = String::from_utf8_lossy(&exe.stdout);
+    assert!(simd_stdout.contains("cpu cpu ") && simd_stdout.contains("f16=true f64=true i64=true uni=true"), "{simd_stdout}");
+
+    // 3. Multi-target wgpu,simd
+    let multi_out = build(&dir, "wgpu,simd");
+    assert!(multi_out.status.success(), "{}", String::from_utf8_lossy(&multi_out.stderr));
+    let cache = dir.join("cache");
+    let (multi_stdout, _) = run_crate(&dir, &cache, &[("BORING_BACKEND", "simd")]);
+    assert!(multi_stdout.contains("cpu cpu ") && multi_stdout.contains("f64=true"), "{multi_stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const GPU_KINDS: &str = r#"
 kernel Bump:
     mut [float32]'unified buf

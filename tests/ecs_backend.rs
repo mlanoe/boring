@@ -272,3 +272,17 @@ fn advanced_ecs_features_work_in_interpreter_and_transpiler() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn breakout_boring_runs_headless_in_interpreter() {
+    let breakout = std::path::Path::new("../breakout-boring/boring/breakout.br");
+    if !breakout.exists() {
+        return;
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "5")
+        .args(["run", "--ecs", "boring", breakout.to_str().unwrap()])
+        .output()
+        .expect("failed to run breakout.br in interpreter");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+}

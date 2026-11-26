@@ -1197,6 +1197,37 @@ impl Interpreter {
             }
         }
         match (strip_wrapper(ty), &val) {
+            (Type::Named(n), Value::Array(arr)) if n == "Vec2" && arr.len() == 2 => {
+                let to_f32 = |v: &Value| match v {
+                    Value::Float32(f) => *f,
+                    Value::Float64(f) => *f as f32,
+                    Value::Int(i) => *i as f32,
+                    _ => 0.0,
+                };
+                return super::make_object(
+                    "Vec2".to_string(),
+                    vec![
+                        ("x".to_string(), Value::Float32(to_f32(&arr[0]))),
+                        ("y".to_string(), Value::Float32(to_f32(&arr[1]))),
+                    ],
+                );
+            }
+            (Type::Named(n), Value::Array(arr)) if n == "Vec3" && arr.len() == 3 => {
+                let to_f32 = |v: &Value| match v {
+                    Value::Float32(f) => *f,
+                    Value::Float64(f) => *f as f32,
+                    Value::Int(i) => *i as f32,
+                    _ => 0.0,
+                };
+                return super::make_object(
+                    "Vec3".to_string(),
+                    vec![
+                        ("x".to_string(), Value::Float32(to_f32(&arr[0]))),
+                        ("y".to_string(), Value::Float32(to_f32(&arr[1]))),
+                        ("z".to_string(), Value::Float32(to_f32(&arr[2]))),
+                    ],
+                );
+            }
             // `[uint8]`-typed array (including a comprehension's freshly-evaluated,
             // not-yet-narrowed elements) — pack into a `ByteArray` instead of one
             // `Value::Uint8` per element (352 bytes on a 64-bit target — see
@@ -1808,7 +1839,7 @@ impl Interpreter {
                                 .collect();
                             for field_decl in &decl.fields {
                                 if let Some((_, fval)) = fields.iter().find(|(n, _)| n == &field_decl.name) {
-                                    let resolved = Self::apply_type_bindings(&field_decl.ty, &bindings);
+                                    let resolved = self.resolve_type(&Self::apply_type_bindings(&field_decl.ty, &bindings));
                                     if !self.value_matches_type(fval, &resolved) { return false; }
                                 }
                             }

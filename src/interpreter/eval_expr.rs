@@ -1300,12 +1300,36 @@ impl Interpreter {
             // `kernel.lastChoice(k)`: the interpreter has no backends, so everything "ran" on the CPU.
             // `kernel.backends()`: the interpreter has one pretend backend, the CPU.
             if v == "kernel" && method == "backends" {
+                let p = &self.gpu_profile;
+                let vendor = match p.vendor {
+                    crate::interpreter::gpu_profile::Vendor::Nvidia => "nvidia",
+                    crate::interpreter::gpu_profile::Vendor::Amd => "amd",
+                    crate::interpreter::gpu_profile::Vendor::Apple => "apple",
+                    crate::interpreter::gpu_profile::Vendor::Generic => "cpu",
+                };
+                let cpu_threads = std::thread::available_parallelism().map(|c| c.get() as i64).unwrap_or(1);
+                let has_f64 = !matches!(p.vendor, crate::interpreter::gpu_profile::Vendor::Apple);
+                let has_unified = matches!(p.vendor, crate::interpreter::gpu_profile::Vendor::Apple | crate::interpreter::gpu_profile::Vendor::Generic);
                 return Ok(Value::Array(Rc::new(vec![make_object("Backend".to_string(), vec![
                     ("name".to_string(), Value::Str("cpu".to_string())),
                     ("kind".to_string(), Value::Str("cpu".to_string())),
                     ("class".to_string(), Value::Str("cpu".to_string())),
                     ("score".to_string(), Value::Float64(0.0)),
                     ("load".to_string(), Value::Int(0)),
+                    ("device".to_string(), Value::Str(p.name.clone())),
+                    ("vendor".to_string(), Value::Str(vendor.to_string())),
+                    ("total_mem".to_string(), Value::Int(p.total_mem)),
+                    ("warp_size".to_string(), Value::Int(p.warp_size)),
+                    ("simd_lanes".to_string(), Value::Int(1)),
+                    ("simd_isa".to_string(), Value::Str("interpreter".to_string())),
+                    ("cpu_threads".to_string(), Value::Int(cpu_threads)),
+                    ("max_threads".to_string(), Value::Int(p.max_threads)),
+                    ("max_shared_mem".to_string(), Value::Int(p.max_shared_mem)),
+                    ("has_f16".to_string(), Value::Bool(true)),
+                    ("has_f64".to_string(), Value::Bool(has_f64)),
+                    ("has_i64".to_string(), Value::Bool(true)),
+                    ("has_subgroups".to_string(), Value::Bool(false)),
+                    ("has_unified_memory".to_string(), Value::Bool(has_unified)),
                 ])])));
             }
             if v == "kernel" && method == "lastChoice" {

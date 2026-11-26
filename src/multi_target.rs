@@ -335,9 +335,11 @@ fn module_source(backend: Backend, host_rs: &str, aliases: &[(String, String)]) 
          {}\n\
          {}\n\
          {}\n\
+         {}\n\
          pub fn __boring_entry() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{ {entry} }}\n",
         crate::multi_bench::device_name_fn(backend),
         crate::multi_bench::device_class_fn(backend),
+        crate::multi_bench::device_caps_fn(backend),
         crate::multi_bench::bench_fn(backend),
     ));
     for (key, ident) in aliases {
@@ -366,6 +368,7 @@ struct Backend {
     name: &'static str,
     device_name: fn() -> Option<String>,
     device_class: fn() -> &'static str,
+    device_caps: fn() -> unified::BackendInfo,
     bench: fn() -> Option<f64>,
     run: fn() -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
 }
@@ -379,7 +382,7 @@ fn compiled_backends() -> Vec<Backend> {
     for b in backends {
         let n = b.name();
         s.push_str(&format!(
-            "    #[cfg(feature = \"{n}\")]\n    all.push(Backend {{ name: \"{n}\", device_name: backend_{n}::__boring_device_name, device_class: backend_{n}::__boring_device_class, bench: backend_{n}::__boring_bench, run: backend_{n}::__boring_entry }});\n"
+            "    #[cfg(feature = \"{n}\")]\n    all.push(Backend {{ name: \"{n}\", device_name: backend_{n}::__boring_device_name, device_class: backend_{n}::__boring_device_class, device_caps: backend_{n}::__boring_device_caps, bench: backend_{n}::__boring_bench, run: backend_{n}::__boring_entry }});\n"
         ));
     }
     s.push_str(
@@ -546,7 +549,14 @@ fn main() {
         .iter()
         .map(|(b, r)| {
             let cpu = b.name == "simd";
-            unified::BackendInfo { name: if cpu { "cpu" } else { b.name }, kind: if cpu { "cpu" } else { "gpu" }, class: if cpu { "cpu" } else { (b.device_class)() }, score: r.score, load: r.load }
+            let mut info = (b.device_caps)();
+            info.name = if cpu { "cpu" } else { b.name };
+            info.kind = if cpu { "cpu" } else { "gpu" };
+            info.class = if cpu { "cpu" } else { (b.device_class)() };
+            info.score = r.score;
+            info.load = r.load;
+            info.device = if cpu { "cpu".into() } else { silently(b.device_name).unwrap_or_else(|| b.name.into()) };
+            info
         })
         .collect();
     if verbose() {

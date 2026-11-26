@@ -39,6 +39,75 @@ pub fn device_class_fn(backend: Backend) -> &'static str {
     }
 }
 
+/// `__boring_device_caps()`: populates the hardware capability fields of `crate::unified::BackendInfo`.
+pub fn device_caps_fn(backend: Backend) -> &'static str {
+    match backend {
+        Backend::Cuda => r#"pub fn __boring_device_caps() -> crate::unified::BackendInfo {
+    let mut info = crate::unified::BackendInfo { vendor: "nvidia", has_f16: true, has_f64: true, has_i64: true, has_subgroups: true, ..Default::default() };
+    if let Ok(ctx) = cudarc::driver::CudaContext::new(0) {
+        info.warp_size = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE).unwrap_or(32) as isize;
+        info.max_threads = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK).unwrap_or(1024) as isize;
+        info.max_shared_mem = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK).unwrap_or(0) as isize;
+        info.total_mem = cudarc::driver::result::mem_get_info().map(|(_, t)| t as isize).unwrap_or(0);
+    }
+    info
+}"#,
+        Backend::Rocm => r#"pub fn __boring_device_caps() -> crate::unified::BackendInfo {
+    let mut info = crate::unified::BackendInfo { vendor: "amd", has_f16: true, has_f64: true, has_i64: true, has_subgroups: true, ..Default::default() };
+    if let Ok(ctx) = HipContext::new(0) {
+        info.warp_size = ctx.warp_size().unwrap_or(64) as isize;
+        info.max_threads = ctx.max_threads().unwrap_or(1024) as isize;
+        info.max_shared_mem = ctx.max_shared_mem().unwrap_or(0) as isize;
+    }
+    info
+}"#,
+        Backend::Metal => r#"pub fn __boring_device_caps() -> crate::unified::BackendInfo {
+    let mut info = crate::unified::BackendInfo { vendor: "apple", warp_size: 32, has_f16: true, has_f64: false, has_i64: true, has_subgroups: true, ..Default::default() };
+    if let Some(d) = metal::Device::system_default() {
+        let low = d.name().to_lowercase();
+        info.vendor = if low.contains("amd") || low.contains("radeon") { "amd" } else if low.contains("intel") { "intel" } else { "apple" };
+        info.total_mem = d.recommended_max_working_set_size() as isize;
+        info.max_threads = d.max_threads_per_threadgroup().width as isize;
+        info.max_shared_mem = d.max_threadgroup_memory_length() as isize;
+        info.has_unified_memory = d.has_unified_memory();
+    }
+    info
+}"#,
+        Backend::Wgpu => r#"pub fn __boring_device_caps() -> crate::unified::BackendInfo {
+    let mut info = crate::unified::BackendInfo { vendor: "unknown", has_f64: false, has_i64: false, ..Default::default() };
+    if let Some(a) = wgpu::Instance::new(&wgpu::InstanceDescriptor::default()).enumerate_adapters(wgpu::Backends::all()).into_iter().next() {
+        let gi = a.get_info();
+        let limits = a.limits();
+        let features = a.features();
+        info.vendor = match gi.vendor { 0x10DE => "nvidia", 0x1002 => "amd", 0x106B => "apple", 0x8086 => "intel", _ => "unknown" };
+        info.max_threads = limits.max_compute_invocations_per_workgroup as isize;
+        info.max_shared_mem = limits.max_compute_workgroup_storage_size as isize;
+        info.has_f16 = features.contains(wgpu::Features::SHADER_F16);
+        info.has_subgroups = features.contains(wgpu::Features::SUBGROUP);
+        info.warp_size = if info.has_subgroups { limits.min_subgroup_size as isize } else { 0 };
+        info.has_unified_memory = matches!(gi.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu);
+    }
+    info
+}"#,
+        Backend::Simd => r#"pub fn __boring_device_caps() -> crate::unified::BackendInfo {
+    let lanes = __boring_simd_lanes() as isize;
+    crate::unified::BackendInfo {
+        vendor: "cpu",
+        warp_size: lanes,
+        simd_lanes: lanes,
+        simd_isa: __boring_simd_name(),
+        cpu_threads: std::thread::available_parallelism().map(|c| c.get() as isize).unwrap_or(1),
+        has_f16: true,
+        has_f64: true,
+        has_i64: true,
+        has_subgroups: false,
+        has_unified_memory: true,
+        ..Default::default()
+    }
+}"#,
+    }
+}
+
 pub fn bench_fn(backend: Backend) -> &'static str {
     match backend {
         Backend::Cuda => CUDA,

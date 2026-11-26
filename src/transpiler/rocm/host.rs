@@ -784,7 +784,26 @@ impl HostEmitter {
         self.line("#[allow(dead_code)] fn __boring_gpu_device() -> Arc<HipContext> { boring_gpu_ctx() }");
         self.line("#[allow(dead_code)] fn __boring_gpu_queue() -> Arc<HipContext> { boring_gpu_ctx() }");
         self.line("#[allow(dead_code)] fn __boring_last_choice(_kernel: &str) -> std::sync::Arc<str> { \"rocm\".into() }");
-        self.out.push_str(&crate::transpiler::unified::single_backends_fn("rocm", "gpu", "\"discrete\""));
+        self.out.push_str(&crate::transpiler::unified::single_backends_fn_with(
+            "rocm", "gpu", "\"discrete\"",
+            "let __ctx = boring_gpu_ctx(); let __dev = __ctx.name().unwrap_or_else(|_| \"rocm\".into()); let __warp = __ctx.warp_size().unwrap_or(64) as isize; let __max_t = __ctx.max_threads().unwrap_or(1024) as isize; let __max_s = __ctx.max_shared_mem().unwrap_or(0) as isize; ",
+            crate::transpiler::unified::SingleBackendCaps {
+                device: "__dev",
+                vendor: "\"amd\"",
+                total_mem: "0",
+                warp_size: "__warp",
+                simd_lanes: "0",
+                simd_isa: "\"\"",
+                cpu_threads: "0",
+                max_threads: "__max_t",
+                max_shared_mem: "__max_s",
+                has_f16: "true",
+                has_f64: "true",
+                has_i64: "true",
+                has_subgroups: "true",
+                has_unified_memory: "false",
+            },
+        ));
         self.line("#[allow(dead_code)]");
         self.line("fn __boring_gpu_copy_d2h<T: Copy + Default>(device: &Arc<HipContext>, _queue: &Arc<HipContext>, buf: &DeviceBuffer<T>) -> Vec<T> {");
         self.indent += 1;

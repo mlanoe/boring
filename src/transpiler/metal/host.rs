@@ -1200,7 +1200,27 @@ impl HostEmitter {
         self.line("#[allow(dead_code)] fn __boring_gpu_device() -> Device { boring_metal_device() }");
         self.line("#[allow(dead_code)] fn __boring_gpu_queue() -> Device { boring_metal_device() }");
         self.line("#[allow(dead_code)] fn __boring_last_choice(_kernel: &str) -> std::sync::Arc<str> { \"metal\".into() }");
-        self.out.push_str(&crate::transpiler::unified::single_backends_fn("metal", "gpu", "if boring_metal_device().has_unified_memory() { \"integrated\" } else { \"discrete\" }"));
+        self.out.push_str(&crate::transpiler::unified::single_backends_fn_with(
+            "metal", "gpu",
+            "if __d.has_unified_memory() { \"integrated\" } else { \"discrete\" }",
+            "let __d = boring_metal_device(); let __low = __d.name().to_lowercase(); let __vendor = if __low.contains(\"amd\") || __low.contains(\"radeon\") { \"amd\" } else if __low.contains(\"intel\") { \"intel\" } else { \"apple\" }; ",
+            crate::transpiler::unified::SingleBackendCaps {
+                device: "__d.name()",
+                vendor: "__vendor",
+                total_mem: "__d.recommended_max_working_set_size() as isize",
+                warp_size: "32",
+                simd_lanes: "0",
+                simd_isa: "\"\"",
+                cpu_threads: "0",
+                max_threads: "__d.max_threads_per_threadgroup().width as isize",
+                max_shared_mem: "__d.max_threadgroup_memory_length() as isize",
+                has_f16: "true",
+                has_f64: "false",
+                has_i64: "true",
+                has_subgroups: "true",
+                has_unified_memory: "__d.has_unified_memory()",
+            },
+        ));
         self.line("#[allow(dead_code)]");
         self.line("fn __boring_gpu_copy_d2h<T: Copy>(_device: &Device, _queue: &Device, buf: &Buffer) -> Vec<T> {");
         self.indent += 1;

@@ -225,7 +225,27 @@ impl<'a> HostEmitter<'a> {
         self.line("fn __boring_gpu_device() -> std::sync::Arc<wgpu::Device> { std::sync::Arc::clone(__BORING_GPU_DEVICE.get().expect(\"GPU device not initialized\")) }");
         self.line("fn __boring_gpu_queue() -> std::sync::Arc<wgpu::Queue> { std::sync::Arc::clone(__BORING_GPU_QUEUE.get().expect(\"GPU queue not initialized\")) }");
         self.line("#[allow(dead_code)] fn __boring_last_choice(_kernel: &str) -> std::sync::Arc<str> { \"wgpu\".into() }");
-        self.out.push_str(&crate::transpiler::unified::single_backends_fn("wgpu", "gpu", "wgpu::Instance::new(&wgpu::InstanceDescriptor::default()).enumerate_adapters(wgpu::Backends::all()).first().map_or(\"gpu\", |a| match a.get_info().device_type { wgpu::DeviceType::DiscreteGpu => \"discrete\", wgpu::DeviceType::IntegratedGpu => \"integrated\", _ => \"gpu\" })"));
+        self.out.push_str(&crate::transpiler::unified::single_backends_fn_with(
+            "wgpu", "gpu",
+            "__class",
+            "let __adapter = wgpu::Instance::new(&wgpu::InstanceDescriptor::default()).enumerate_adapters(wgpu::Backends::all()).into_iter().next(); let (__class, __dev, __vendor, __max_t, __max_s, __f16, __sub, __warp, __uni) = if let Some(ref a) = __adapter { let gi = a.get_info(); let lim = a.limits(); let feat = a.features(); let cl = match gi.device_type { wgpu::DeviceType::DiscreteGpu => \"discrete\", wgpu::DeviceType::IntegratedGpu => \"integrated\", wgpu::DeviceType::Cpu => \"cpu\", _ => \"gpu\" }; let vn = match gi.vendor { 0x10DE => \"nvidia\", 0x1002 => \"amd\", 0x106B => \"apple\", 0x8086 => \"intel\", _ => \"unknown\" }; let sub = feat.contains(wgpu::Features::SUBGROUP); let ws = if sub { lim.min_subgroup_size as isize } else { 0 }; let uni = matches!(gi.device_type, wgpu::DeviceType::IntegratedGpu | wgpu::DeviceType::Cpu); (cl, gi.name, vn, lim.max_compute_invocations_per_workgroup as isize, lim.max_compute_workgroup_storage_size as isize, feat.contains(wgpu::Features::SHADER_F16), sub, ws, uni) } else { (\"gpu\", \"wgpu\".to_string(), \"unknown\", 0, 0, false, false, 0, false) }; ",
+            crate::transpiler::unified::SingleBackendCaps {
+                device: "__dev",
+                vendor: "__vendor",
+                total_mem: "0",
+                warp_size: "__warp",
+                simd_lanes: "0",
+                simd_isa: "\"\"",
+                cpu_threads: "0",
+                max_threads: "__max_t",
+                max_shared_mem: "__max_s",
+                has_f16: "__f16",
+                has_f64: "false",
+                has_i64: "false",
+                has_subgroups: "__sub",
+                has_unified_memory: "__uni",
+            },
+        ));
         self.blank();
     }
 

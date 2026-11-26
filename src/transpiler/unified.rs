@@ -203,12 +203,35 @@ mod tests {
 
 /// The Rust side of `kernel.backends()`: one entry per backend the program may run kernels on.
 /// Named with a `__Boring` prefix so it cannot clash with a program's own `Backend` type.
-pub const BACKEND_STRUCT: &str = "#[allow(dead_code)] #[derive(Debug, Clone)] pub struct __BoringBackend { pub name: std::sync::Arc<str>, pub kind: std::sync::Arc<str>, pub class: std::sync::Arc<str>, pub score: f64, pub load: isize }\n";
+pub const BACKEND_STRUCT: &str = "#[allow(dead_code)] #[derive(Debug, Clone)] pub struct __BoringBackend { pub name: std::sync::Arc<str>, pub kind: std::sync::Arc<str>, pub class: std::sync::Arc<str>, pub score: f64, pub load: isize, pub device: std::sync::Arc<str>, pub vendor: std::sync::Arc<str>, pub total_mem: isize, pub warp_size: isize, pub simd_lanes: isize, pub simd_isa: std::sync::Arc<str>, pub cpu_threads: isize, pub max_threads: isize, pub max_shared_mem: isize, pub has_f16: bool, pub has_f64: bool, pub has_i64: bool, pub has_subgroups: bool, pub has_unified_memory: bool }\n";
 
-/// `__boring_backends()` for a single-target build: that one backend.
-/// `class` is a Rust expression of type `&str`.
-pub fn single_backends_fn(name: &str, kind: &str, class: &str) -> String {
-    format!("{BACKEND_STRUCT}#[allow(dead_code)] fn __boring_backends() -> Vec<__BoringBackend> {{ vec![__BoringBackend {{ name: \"{name}\".into(), kind: \"{kind}\".into(), class: ({class}).into(), score: 0.0, load: 0 }}] }}\n")
+/// Rust expression strings filling the hardware capability fields of `__BoringBackend` for a single-target build.
+pub struct SingleBackendCaps<'a> {
+    pub device: &'a str,
+    pub vendor: &'a str,
+    pub total_mem: &'a str,
+    pub warp_size: &'a str,
+    pub simd_lanes: &'a str,
+    pub simd_isa: &'a str,
+    pub cpu_threads: &'a str,
+    pub max_threads: &'a str,
+    pub max_shared_mem: &'a str,
+    pub has_f16: &'a str,
+    pub has_f64: &'a str,
+    pub has_i64: &'a str,
+    pub has_subgroups: &'a str,
+    pub has_unified_memory: &'a str,
+}
+
+/// `__boring_backends()` for a single-target build: that one backend, with optional setup code before the vec.
+/// `class` and the `SingleBackendCaps` fields are Rust expressions.
+pub fn single_backends_fn_with(name: &str, kind: &str, class: &str, setup: &str, caps: SingleBackendCaps<'_>) -> String {
+    format!(
+        "{BACKEND_STRUCT}#[allow(dead_code)] fn __boring_backends() -> Vec<__BoringBackend> {{ {setup}vec![__BoringBackend {{ name: \"{name}\".into(), kind: \"{kind}\".into(), class: ({class}).into(), score: 0.0, load: 0, device: ({}).into(), vendor: ({}).into(), total_mem: {}, warp_size: {}, simd_lanes: {}, simd_isa: ({}).into(), cpu_threads: {}, max_threads: {}, max_shared_mem: {}, has_f16: {}, has_f64: {}, has_i64: {}, has_subgroups: {}, has_unified_memory: {} }}] }}\n",
+        caps.device, caps.vendor, caps.total_mem, caps.warp_size, caps.simd_lanes, caps.simd_isa,
+        caps.cpu_threads, caps.max_threads, caps.max_shared_mem, caps.has_f16, caps.has_f64,
+        caps.has_i64, caps.has_subgroups, caps.has_unified_memory,
+    )
 }
 
 /// `__boring_unified_swap_<name>`: exchange two device buffers of one kernel (of one instance or

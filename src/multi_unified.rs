@@ -201,7 +201,7 @@ pub struct KernelRoute {
 }
 
 /// What `kernel.backends()` reports for one backend.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct BackendInfo {
     pub name: &'static str,
     /// `"gpu"` or `"cpu"`.
@@ -212,6 +212,29 @@ pub struct BackendInfo {
     pub score: f64,
     /// How many other programs were using this backend at start-up.
     pub load: usize,
+    /// Human-readable hardware device name (`"cpu"` for CPU).
+    pub device: String,
+    /// `"nvidia"`, `"amd"`, `"apple"`, `"intel"`, `"cpu"`, or `"unknown"`.
+    pub vendor: &'static str,
+    /// Total device memory in bytes (`0` when unknown / CPU).
+    pub total_mem: isize,
+    /// Warp / wavefront / SIMD-group / subgroup width (`0` when unknown).
+    pub warp_size: isize,
+    /// CPU SIMD width in `f32` lanes (`0` on GPU).
+    pub simd_lanes: isize,
+    /// CPU SIMD ISA (`"avx512"`, `"avx2"`, `"sse2"`, `"neon"`, `"scalar"`, or `""` on GPU).
+    pub simd_isa: &'static str,
+    /// Available host CPU hardware threads (`0` on GPU).
+    pub cpu_threads: isize,
+    /// Maximum threads per block / workgroup (`0` when unknown / CPU).
+    pub max_threads: isize,
+    /// Maximum shared / workgroup memory per block in bytes (`0` when unknown / CPU).
+    pub max_shared_mem: isize,
+    pub has_f16: bool,
+    pub has_f64: bool,
+    pub has_i64: bool,
+    pub has_subgroups: bool,
+    pub has_unified_memory: bool,
 }
 
 /// What one non-CPU backend can run.
@@ -260,7 +283,13 @@ static DOWNLOADS: AtomicU64 = AtomicU64::new(0);
 pub fn backends() -> Vec<BackendInfo> {
     match STATE.get() {
         Some(state) => state.infos.clone(),
-        None => vec![BackendInfo { name: "cpu", kind: "cpu", class: "cpu", score: 0.0, load: 0 }],
+        None => vec![BackendInfo {
+            name: "cpu", kind: "cpu", class: "cpu", score: 0.0, load: 0,
+            device: "cpu".into(), vendor: "cpu", simd_lanes: 1, simd_isa: "scalar",
+            cpu_threads: std::thread::available_parallelism().map(|c| c.get() as isize).unwrap_or(1),
+            has_f16: true, has_f64: true, has_i64: true, has_unified_memory: true,
+            ..Default::default()
+        }],
     }
 }
 
@@ -783,7 +812,10 @@ mod tests {
                 Routes { name: "b", init: up, kernels: vec![KernelRoute { name: "Affine", run: run_b, read: read_b, release: release_b, swap: swap_b, export: export_b, import: import_b, read_range: range_b }] },
             ],
             true,
-            vec![BackendInfo { name: "a", kind: "gpu", class: "discrete", score: 2.0, load: 0 }, BackendInfo { name: "cpu", kind: "cpu", class: "cpu", score: 1.0, load: 1 }],
+            vec![
+                BackendInfo { name: "a", kind: "gpu", class: "discrete", score: 2.0, load: 0, ..Default::default() },
+                BackendInfo { name: "cpu", kind: "cpu", class: "cpu", score: 1.0, load: 1, ..Default::default() },
+            ],
             Box::new(|_| {}),
         );
         assert_eq!(backends().iter().map(|b| (b.name, b.kind, b.load)).collect::<Vec<_>>(), [("a", "gpu", 0), ("cpu", "cpu", 1)]);

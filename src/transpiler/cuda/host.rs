@@ -865,7 +865,26 @@ impl HostEmitter {
         self.line("#[allow(dead_code)] fn __boring_gpu_device() -> Arc<CudaContext> { boring_gpu_ctx() }");
         self.line("#[allow(dead_code)] fn __boring_gpu_queue() -> Arc<CudaContext> { boring_gpu_ctx() }");
         self.line("#[allow(dead_code)] fn __boring_last_choice(_kernel: &str) -> std::sync::Arc<str> { \"cuda\".into() }");
-        self.out.push_str(&crate::transpiler::unified::single_backends_fn("cuda", "gpu", "\"discrete\""));
+        self.out.push_str(&crate::transpiler::unified::single_backends_fn_with(
+            "cuda", "gpu", "\"discrete\"",
+            "let __ctx = boring_gpu_ctx(); let __dev = __ctx.name().unwrap_or_else(|_| \"cuda\".into()); let __warp = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE).unwrap_or(32) as isize; let __max_t = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK).unwrap_or(1024) as isize; let __max_s = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK).unwrap_or(0) as isize; let __mem = cudarc::driver::result::mem_get_info().map(|(_, t)| t as isize).unwrap_or(0); ",
+            crate::transpiler::unified::SingleBackendCaps {
+                device: "__dev",
+                vendor: "\"nvidia\"",
+                total_mem: "__mem",
+                warp_size: "__warp",
+                simd_lanes: "0",
+                simd_isa: "\"\"",
+                cpu_threads: "0",
+                max_threads: "__max_t",
+                max_shared_mem: "__max_s",
+                has_f16: "true",
+                has_f64: "true",
+                has_i64: "true",
+                has_subgroups: "true",
+                has_unified_memory: "false",
+            },
+        ));
         // `T`/`_queue` are unused (kept only so call sites' fixed
         // `::<f32>(&__boring_gpu_device(), &__boring_gpu_queue(), &buf)` shape,
         // shared verbatim with the wgpu/Metal backends by the general

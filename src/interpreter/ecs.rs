@@ -191,7 +191,8 @@ pub(crate) fn extract_where_filters(
 
 fn type_base_name(ty: &Type) -> Option<String> {
     match ty {
-        Type::Named(n) => Some(n.clone()),
+        Type::Named(n) => Some(n.split('<').next().unwrap_or(n).trim().to_string()),
+        Type::Generic(n, _) => Some(n.clone()),
         Type::Mut(inner) | Type::Optional(inner) => type_base_name(inner),
         _ => ty.name().map(|s| s.to_string()),
     }
@@ -302,6 +303,14 @@ impl Interpreter {
                 return Err(e);
             }
         }
+        self.type_var_store.insert(
+            "Vec2::ONE".to_string(),
+            make_object("Vec2".to_string(), vec![("x".to_string(), Value::Float32(1.0)), ("y".to_string(), Value::Float32(1.0))]),
+        );
+        self.type_var_store.insert(
+            "Vec2::ZERO".to_string(),
+            make_object("Vec2".to_string(), vec![("x".to_string(), Value::Float32(0.0)), ("y".to_string(), Value::Float32(0.0))]),
+        );
         Ok(())
     }
 
@@ -332,6 +341,24 @@ impl Interpreter {
             self.ecs.resources.insert("input".to_string(), input_val);
         }
 
+        if !self.ecs.resources.contains_key("AssetServer") {
+            self.ecs.resources.insert(
+                "AssetServer".to_string(),
+                make_object("AssetServer".to_string(), vec![("next_handle".to_string(), Value::Int(1))]),
+            );
+        }
+        if !self.ecs.resources.contains_key("TextUiWriter") {
+            self.ecs.resources.insert(
+                "TextUiWriter".to_string(),
+                make_object("TextUiWriter".to_string(), Vec::new()),
+            );
+        }
+        if !self.ecs.resources.contains_key("Assets") {
+            self.ecs.resources.insert(
+                "Assets".to_string(),
+                make_object("Assets".to_string(), vec![("next_handle".to_string(), Value::Int(1))]),
+            );
+        }
         for item in &program.items {
             match item {
                 Item::Struct(s) if s.is_resource || s.is_game => {
@@ -569,8 +596,10 @@ impl Interpreter {
             e.define("input", inp.clone());
         }
         for (name, val) in &self.ecs.resources {
-            e.define_mut(name, val.clone());
-            e.mark_content_mutable(name);
+            if name.chars().next().map(|c| c.is_lowercase()).unwrap_or(false) {
+                e.define_mut(name, val.clone());
+                e.mark_content_mutable(name);
+            }
         }
         if let Some((id, gen)) = self.ecs.current_entity {
             e.define(
@@ -593,6 +622,24 @@ impl Interpreter {
         let mut post_update: Vec<(Option<String>, FnDecl)> = Vec::new();
         self.ecs.observers.clear();
 
+        if !self.ecs.resources.contains_key("AssetServer") {
+            self.ecs.resources.insert(
+                "AssetServer".to_string(),
+                make_object("AssetServer".to_string(), vec![("next_handle".to_string(), Value::Int(1))]),
+            );
+        }
+        if !self.ecs.resources.contains_key("TextUiWriter") {
+            self.ecs.resources.insert(
+                "TextUiWriter".to_string(),
+                make_object("TextUiWriter".to_string(), Vec::new()),
+            );
+        }
+        if !self.ecs.resources.contains_key("Assets") {
+            self.ecs.resources.insert(
+                "Assets".to_string(),
+                make_object("Assets".to_string(), vec![("next_handle".to_string(), Value::Int(1))]),
+            );
+        }
         for item in &program.items {
             match item {
                 Item::Struct(s) => {
@@ -897,6 +944,15 @@ impl Interpreter {
                 }
                 Some(Err(err("commands.trigger() expects an event struct", line)))
             }
+            "insert_resource" | "insertResource" => {
+                if let Some(res) = args.first() {
+                    if let Some(res_name) = value_component_type_name(res) {
+                        self.ecs.resources.insert(res_name, res.clone());
+                        return Some(Ok(Value::Void));
+                    }
+                }
+                Some(Err(err("commands.insert_resource() expects a resource struct", line)))
+            }
             _ => None,
         }
     }
@@ -927,6 +983,7 @@ impl Interpreter {
                 Some(Ok(Value::Void))
             }
             "id" => Some(Ok(self.ecs.make_entity_value(idx))),
+            "with_children" | "withChildren" => Some(Ok(Value::Void)),
             _ => None,
         }
     }

@@ -29,6 +29,15 @@ impl Interpreter {
                 return Err(err("ecs.despawn() called outside an entity query/system", line));
             }
         }
+        if matches!(method, "isSome" | "is_some") && args.is_empty() {
+            return Ok(Value::Bool(!matches!(obj, Value::Nil)));
+        }
+        if matches!(method, "isNone" | "is_none") && args.is_empty() {
+            return Ok(Value::Bool(matches!(obj, Value::Nil)));
+        }
+        if matches!(method, "to_string" | "toString") && args.is_empty() && matches!(obj, Value::Str(_)) {
+            return Ok(obj);
+        }
         if let Value::Fixed(raw, fmt) = &obj {
             if let Some(res) = Self::fixed_method(*raw, fmt, method, &args, line) {
                 return res;
@@ -3405,7 +3414,7 @@ impl Interpreter {
                             let struct_val = self.global.borrow().get(&type_name);
                             if let Some(Value::Struct { decl, .. }) = struct_val {
                                 if let Some(fd) = decl.fields.iter().find(|f| f.name == *field) {
-                                    if !(fd.mutable || self.in_init_body || content_wb && (fd.ty.grants_mut() || matches!(
+                                    if !(fd.mutable || self.in_init_body || (decl.is_component && self.ecs.active) || content_wb && (fd.ty.grants_mut() || matches!(
                                         fd.ty.without_mut(),
                                         crate::ast::Type::Qualified(_, crate::ast::OwnerQual::Actor | crate::ast::OwnerQual::ActorTask | crate::ast::OwnerQual::Guard | crate::ast::OwnerQual::GuardTask))))
                                     {

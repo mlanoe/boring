@@ -51,7 +51,7 @@ pub struct Vec2:
     pub var float32 x = 0.0
     pub var float32 y = 0.0
 
-    req Vec2 splat(float32 v):
+    type req Vec2 splat(float32 v):
         Vec2(x = v, y = v)
 
     req float32 length():
@@ -74,7 +74,7 @@ pub struct Vec3:
     pub var float32 y = 0.0
     pub var float32 z = 0.0
 
-    req Vec3 splat(float32 v):
+    type req Vec3 splat(float32 v):
         Vec3(x = v, y = v, z = v)
 
     req Vec2 truncate():
@@ -86,26 +86,26 @@ pub struct Color:
     pub var float32 b = 1.0
     pub var float32 a = 1.0
 
-    req Color srgb(float32 r, float32 g, float32 b):
+    type req Color srgb(float32 r, float32 g, float32 b):
         Color(r = r, g = g, b = b, a = 1.0)
 
-    req Color srgba(float32 r, float32 g, float32 b, float32 a):
+    type req Color srgba(float32 r, float32 g, float32 b, float32 a):
         Color(r = r, g = g, b = b, a = a)
 
-    req Color white():
+    type req Color white():
         Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
 
-    req Color black():
+    type req Color black():
         Color(r = 0.0, g = 0.0, b = 0.0, a = 1.0)
 
 pub struct Transform as Component:
     pub var mut Vec3 translation = Vec3(x = 0.0, y = 0.0, z = 0.0)
     pub var mut Vec3 scale = Vec3(x = 1.0, y = 1.0, z = 1.0)
 
-    req Transform fromXyz(float32 x, float32 y, float32 z):
+    type req Transform fromXyz(float32 x, float32 y, float32 z):
         Transform(translation = Vec3(x = x, y = y, z = z), scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
 
-    req Transform from_xyz(float32 x, float32 y, float32 z):
+    type req Transform from_xyz(float32 x, float32 y, float32 z):
         Transform(translation = Vec3(x = x, y = y, z = z), scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
 
     req Transform withScale(Vec3 s):
@@ -114,9 +114,21 @@ pub struct Transform as Component:
     req Transform with_scale(Vec3 s):
         Transform(translation = translation, scale = s)
 
+    type req Transform fromTranslation(Vec3 t):
+        Transform(translation = t, scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
+
+    type req Transform from_translation(Vec3 t):
+        Transform(translation = t, scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
+
 pub struct Sprite as Component:
     pub var mut Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
     pub var mut Vec2? custom_size = nil
+
+    type req Sprite fromColor(Color c, Vec2 size):
+        Sprite(color = c, custom_size = size)
+
+    type req Sprite from_color(Color c, Vec2 size):
+        Sprite(color = c, custom_size = size)
 
 pub struct Camera2d as Component:
     pass
@@ -161,6 +173,33 @@ pub struct Time as Resource:
         delta = dt
         elapsed += dt
 
+pub enum KeyCode:
+    ArrowLeft
+    ArrowRight
+    ArrowUp
+    ArrowDown
+    Space
+    Escape
+    Enter
+    KeyW
+    KeyA
+    KeyS
+    KeyD
+
+    req string keyName():
+        match self:
+            ArrowLeft: "ArrowLeft"
+            ArrowRight: "ArrowRight"
+            ArrowUp: "ArrowUp"
+            ArrowDown: "ArrowDown"
+            Space: "Space"
+            Escape: "Escape"
+            Enter: "Enter"
+            KeyW: "KeyW"
+            KeyA: "KeyA"
+            KeyS: "KeyS"
+            KeyD: "KeyD"
+
 pub struct ButtonInput as Resource:
     var mut {string} held = {}
     var mut {string} just_pressed = {}
@@ -169,31 +208,145 @@ pub struct ButtonInput as Resource:
     req bool pressed(string key):
         held.contains(key)
 
+    req bool pressed(KeyCode key):
+        held.contains(key.keyName())
+
     req bool justPressed(string key):
         just_pressed.contains(key)
+
+    req bool justPressed(KeyCode key):
+        just_pressed.contains(key.keyName())
 
     req bool just_pressed(string key):
         just_pressed.contains(key)
 
+    req bool just_pressed(KeyCode key):
+        just_pressed.contains(key.keyName())
+
     req bool justReleased(string key):
         just_released.contains(key)
 
+    req bool justReleased(KeyCode key):
+        just_released.contains(key.keyName())
+
     req bool just_released(string key):
         just_released.contains(key)
+
+    req bool just_released(KeyCode key):
+        just_released.contains(key.keyName())
 
     def void press(string key):
         if !held.contains(key):
             just_pressed.insert(key)
         held.insert(key)
 
+    def void press(KeyCode key):
+        let k = key.keyName()
+        if !held.contains(k):
+            just_pressed.insert(k)
+        held.insert(k)
+
     def void release(string key):
         if held.contains(key):
             held.remove(key)
             just_released.insert(key)
 
+    def void release(KeyCode key):
+        let k = key.keyName()
+        if held.contains(k):
+            held.remove(k)
+            just_released.insert(k)
+
     def void clearFrame():
         just_pressed.clear()
         just_released.clear()
+
+# ── Headless Asset, Mesh, Audio, and UI Stubs ─────────────────────────────────
+
+pub struct Handle<T>:
+    pub int id = 0
+
+pub struct AudioSource:
+    pub string path = ""
+
+pub struct AudioPlayer as Component:
+    pub Handle<AudioSource> source = Handle<AudioSource>(id = 0)
+
+pub struct AssetServer as Resource:
+    var int next_handle = 1
+
+    def Handle<AudioSource> load(string path):
+        let id = next_handle
+        next_handle += 1
+        Handle<AudioSource>(id = id)
+
+pub struct Mesh:
+    pub int kind = 0
+
+pub struct Circle:
+    pub float32 radius = 0.5
+
+    type req Circle default():
+        Circle(radius = 0.5)
+
+pub struct ColorMaterial:
+    pub Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
+
+pub struct Assets<T> as Resource:
+    var int next_handle = 1
+
+    def Handle<T> add(T asset):
+        let id = next_handle
+        next_handle += 1
+        Handle<T>(id = id)
+
+pub struct Mesh2d as Component:
+    pub Handle<Mesh> mesh = Handle<Mesh>(id = 0)
+
+pub struct MeshMaterial2d<M> as Component:
+    pub Handle<M> material = Handle<M>(id = 0)
+
+pub enum FontSize:
+    Px(float32 value)
+
+pub enum Val:
+    Px(float32 value)
+    Percent(float32 value)
+    Auto
+
+pub enum PositionType:
+    Relative
+    Absolute
+
+pub struct Text as Component:
+    pub var string value = ""
+
+    type req Text new(string s):
+        Text(value = s)
+
+pub struct TextSpan as Component:
+    pub var string value = ""
+
+    type req TextSpan default():
+        TextSpan(value = "")
+
+pub struct TextFont as Component:
+    pub FontSize font_size = FontSize.Px(20.0)
+
+pub struct TextColor as Component:
+    pub Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
+
+pub struct Node as Component:
+    pub PositionType position_type = PositionType.Relative
+    pub Val top = Val.Auto
+    pub Val left = Val.Auto
+
+pub struct TextRef:
+    pub var string pointee = ""
+
+pub struct TextUiWriter as Resource:
+    def TextRef text(Entity e, int index):
+        TextRef(pointee = "")
 
 # ── ECS World ─────────────────────────────────────────────────────────────────
 
