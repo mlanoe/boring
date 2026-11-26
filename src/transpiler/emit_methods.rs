@@ -2506,24 +2506,10 @@ impl Transpiler {
                 }
             }
         }
-        let mut peeled: Vec<&str> = Vec::new();
-        let mut cur = obj;
-        let lock_path = loop {
-            let ExprKind::Field(inner, f) = &cur.kind else { break None };
-            peeled.insert(0, f.as_str());
-            if let Some(r) = self.resolve_lock_field_ref(inner) { break Some(r); }
-            cur = inner;
-        };
-        if let Some(r) = lock_path {
+        if let Some((r, peeled, sub_ty)) = self.resolve_lock_subfield(obj) {
             {
                 let sub_path = peeled.join(".");
                 let sub = &sub_path;
-                let mut sub_ty = self.lock_subfield_type(&r, peeled[0]);
-                for f in &peeled[1..] {
-                    let sn = sub_ty.as_ref().and_then(receiver_type_name);
-                    sub_ty = sn.and_then(|n| self.struct_fields.get(n.as_str())
-                        .and_then(|fs| fs.iter().find(|(fname, _)| fname == f).map(|(_, t)| t.clone())));
-                }
                 let sub_struct = sub_ty.as_ref().and_then(receiver_type_name);
                 let is_known = sub_struct.as_deref().map(|n| self.is_known_user_type(n)).unwrap_or(false);
                 // A read-only builtin collection method (`join`, `contains`, `indexOf`, `map`, ...)
@@ -2538,6 +2524,16 @@ impl Transpiler {
                     && !matches!(method, "push" | "pop" | "append" | "extend" | "insert" | "remove" | "add"
                         | "set" | "put" | "clear" | "sort" | "sortBy" | "reverse" | "shuffle" | "dedup"
                         | "retain" | "truncate" | "drain" | "swap" | "fill" | "move" | "removeIndices")
+                {
+                    return None;
+                }
+                // A string held in the cell (`state string`, e.g. `__st.draft.value.parseFloat()` or
+                // `__st.filterText.value.toLower()`): delegate to `try_emit_string_method` so all
+                // string methods use the same Arc<str>/Option<f64> lowering and release the lock
+                // before evaluating arguments.
+                if !is_known
+                    && sub_ty.as_ref().is_some_and(|t| Self::is_string_type(t)
+                        || matches!(t.without_mut(), Type::Named(n) if n == "str"))
                 {
                     return None;
                 }
@@ -3090,10 +3086,14 @@ impl Transpiler {
                 matches!(ty.without_mut(), Type::Str)
                     || matches!(ty.without_mut(), Type::Named(n) if n == "string" || n == "str")
             }),
-            // A struct field whose declared type is `string` (`p.txt.parseFloat()`).
+            // A struct field whose declared type is `string` (`p.txt.parseFloat()`), or a
+            // string held in a view/actor lock cell (`__st.draft.value.parseFloat()`).
             ExprKind::Field(_, _) => self.resolve_expr_type(obj).is_some_and(|ty| {
-                matches!(ty.without_mut(), Type::Str)
-                    || matches!(ty.without_mut(), Type::Named(n) if n == "string" || n == "str")
+                Self::is_string_type(&ty)
+                    || matches!(ty.without_mut(), Type::Named(n) if n == "str")
+            }) || self.resolve_lock_subfield(obj).and_then(|(_, _, ty)| ty).is_some_and(|ty| {
+                Self::is_string_type(&ty)
+                    || matches!(ty.without_mut(), Type::Named(n) if n == "str")
             }),
             // A chained call to a method that itself always returns a string
             // (`line.trim().split(",")`) — without this, the receiver `line.trim()`
@@ -7841,6 +7841,26 @@ impl Transpiler {
     /// handle's Rust place expression plus the field's declared type. A field accessed *through* such a
     /// handle (`bn.value`) must lock it rather than project directly — see the callers in
     /// `emit_expr_field`, `emit_expr_assign` and `try_emit_actor_field_method`.
+    /// Resolve a chain of field accesses rooted at a lock field (`__st.draft.value`),
+    /// returning the lock reference, peeled field names, and the leaf field's declared type.
+    fn resolve_lock_subfield<'a>(&self, obj: &'a Expr) -> Option<(LockFieldRef, Vec<&'a str>, Option<Type>)> {
+        let mut peeled: Vec<&'a str> = Vec::new();
+        let mut cur = obj;
+        let lock_ref = loop {
+            let ExprKind::Field(inner, f) = &cur.kind else { return None };
+            peeled.insert(0, f.as_str());
+            if let Some(r) = self.resolve_lock_field_ref(inner) { break r; }
+            cur = inner;
+        };
+        let mut sub_ty = self.lock_subfield_type(&lock_ref, peeled[0]);
+        for f in &peeled[1..] {
+            let sn = sub_ty.as_ref().and_then(receiver_type_name);
+            sub_ty = sn.and_then(|n| self.struct_fields.get(n.as_str())
+                .and_then(|fs| fs.iter().find(|(fname, _)| fname == f).map(|(_, t)| t.clone())));
+        }
+        Some((lock_ref, peeled, sub_ty))
+    }
+
     pub(crate) fn resolve_lock_field_ref(&self, obj: &Expr) -> Option<LockFieldRef> {
         let (struct_name, field, base) = match &obj.kind {
             ExprKind::Var(v) if v != "self"
@@ -8211,6 +8231,7 @@ impl Transpiler {
             in_iter_stream: self.in_iter_stream,
             in_try_stream: self.in_try_stream,
             in_ecs_query: self.in_ecs_query,
+            ecs_deref_structs: self.ecs_deref_structs.clone(),
             ecs_fetch_params: std::cell::RefCell::new(self.ecs_fetch_params.borrow().clone()),
             ecs_for_query_params: std::cell::RefCell::new(self.ecs_for_query_params.borrow().clone()),
             ecs_query_throws: self.ecs_query_throws,

@@ -232,6 +232,7 @@ impl Transpiler {
         // comment for why (no method body exists for a proc-macro-derived trait to attach to).
         let (proto_derive_names, proto_impl_names): (Vec<String>, Vec<String>) = s.protocols
             .iter()
+            .filter(|p| !(self.config.ecs_backend == EcsBackend::Boring && matches!(p.as_str(), "Deref" | "DerefMut")))
             .cloned()
             .partition(|p| self.is_known_derivable_trait(p));
         // `Introspect` is neither a real `#[derive(...)]` macro nor a custom trait whose
@@ -254,6 +255,16 @@ impl Transpiler {
             // `Eq`/`Hash`/`Ord`/`PartialOrd` all need `PartialEq` on every field type too.
             if s.fields.iter().any(|f| self.type_lacks_partial_eq(&f.ty, &mut vec![s.name.clone()])) {
                 args.retain(|a| !matches!(a.as_str(), "PartialEq" | "Eq" | "Hash" | "Ord" | "PartialOrd"));
+            }
+            if self.config.ecs_backend == EcsBackend::Boring
+                && (s.is_resource || s.is_component || s.protocols.iter().any(|p| p == "Resource" || p == "Component"))
+            {
+                if !args.iter().any(|a| a == "Clone") {
+                    args.push("Clone".to_string());
+                }
+                if !args.iter().any(|a| a == "Default") {
+                    args.push("Default".to_string());
+                }
             }
             args
         } else {
@@ -314,7 +325,16 @@ impl Transpiler {
             // Constructed somewhere with the `_` fill-rest marker (`Transform(x = 1.0, _)`,
             // see `helpers::collect_default_rest_targets`) → that call lowers to a trailing
             // `..Default::default()`, so the struct needs `Default` too.
-            let needs_default = self.structs_needing_default.contains(&s.name);
+            let is_boring_ecs_handle = self.config.ecs_backend == EcsBackend::Boring
+                && !s.type_params.is_empty()
+                && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d");
+            let needs_default = !is_boring_ecs_handle && (self.structs_needing_default.contains(&s.name)
+                || (self.config.ecs_backend == EcsBackend::Boring
+                    && (s.is_resource
+                        || s.is_component
+                        || s.protocols.iter().any(|p| p == "Resource" || p == "Component")
+                        || s.name.starts_with("Handle_")
+                        || matches!(s.name.as_str(), "Vec2" | "Vec3" | "Color" | "Mesh" | "AudioSource"))));
             // A function-typed field is an `Rc<RefCell<dyn FnMut..>>`/`Rc<dyn Fn..>` handle: `Clone`
             // works (shared handle), but `dyn FnMut` has no `Debug`/`PartialEq`/`Default`.
             let has_fn_field = s.fields.iter().any(|f| self.resolve_fn_field_type(&f.ty).is_some() || self.resolve_opt_fn_field_type(&f.ty).is_some() || self.resolve_fn_coll_field_type(&f.ty).is_some());
@@ -324,6 +344,11 @@ impl Transpiler {
             if has_fn_field {
                 names.push("Clone".to_string());
             } else if has_non_clone_field {
+                if self.config.ecs_backend == EcsBackend::Boring
+                    && (s.is_resource || s.is_component || s.protocols.iter().any(|p| p == "Resource" || p == "Component"))
+                {
+                    names.push("Clone".to_string());
+                }
                 if needs_default { names.push("Default".to_string()); }
             } else if has_custom_cmp || has_sync_mutex_field || has_shared_dyn_field {
                 names.push("Clone".to_string());
@@ -372,7 +397,9 @@ impl Transpiler {
         if self.config.ecs_backend == EcsBackend::Bevy && (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Resource") {
             derive_names.push("Resource".to_string());
         }
-        if !has_derive && (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Default") {
+        if !has_derive && (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Default")
+            && !(self.config.ecs_backend == EcsBackend::Boring && !s.type_params.is_empty() && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d"))
+        {
             derive_names.push("Default".to_string());
         }
         if !derive_names.is_empty() {
@@ -381,7 +408,7 @@ impl Transpiler {
         // Any other explicit attrs (not `derive`, already folded into `derive_names` above)
         // still emit verbatim, unchanged.
         for attr in &s.attrs {
-            if attr.name == "derive" || attr.name == "api" || attr.name == "component" || attr.name == "resource" || attr.name.eq_ignore_ascii_case("game") { continue; }
+            if attr.name == "derive" || attr.name == "api" || attr.name == "component" || attr.name == "resource" || attr.name.eq_ignore_ascii_case("game") || (self.config.ecs_backend == EcsBackend::Boring && attr.name == "require") { continue; }
             let args_s = if attr.args.is_empty() { String::new() } else { format!("({})", attr.args.join(", ")) };
             self.line(&format!("#[{}{}]", attr.name, args_s));
         }
@@ -497,12 +524,18 @@ impl Transpiler {
                             other =>
                                 format!("{}Box<{}>", fmut, self.emit_type(other)),
                         }
+                    } else if self.config.ecs_backend == EcsBackend::Boring && s.name == "TextRef" && f.name == "pointee" {
+                        format!("{}String", fmut)
                     } else {
                         format!("{}{}", fmut, self.emit_field_type(&f.ty, f.mutable))
                     }
                 }
             };
             self.line(&format!("{}{}: {},", fvis, escape_rust_keyword(&f.name), ty_s));
+        }
+        if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets") && !s.type_params.is_empty() {
+            let tp_name = &s.type_params[0];
+            self.line(&format!("pub _phantom: std::marker::PhantomData<fn() -> {}>,", tp_name));
         }
 
         // Fields from init (no-body form)
@@ -582,8 +615,9 @@ impl Transpiler {
             self.emit_init(init, &s.name, &s.fields);
         }
 
-        // Auto-generate new() if no explicit init but all fields have defaults.
+        // Auto-generate new() if no explicit init or type-level new() exists and all fields have defaults.
         if s.inits.is_empty() && !s.fields.is_empty()
+            && !s.type_methods.iter().any(|tm| tm.name == "new")
             && s.fields.iter().all(|f| f.default.is_some() || matches!(&f.ty, Type::Optional(_)))
         {
             self.line("pub fn new() -> Self {");
@@ -594,7 +628,9 @@ impl Transpiler {
                 let struct_name_ref = s.name.clone();
                 let key = format!("{}::{}", struct_name_ref, f.name);
                 let is_transient = self.transient_fields.contains_key(&key);
-                if let Some(def) = &f.default {
+                if self.config.ecs_backend == EcsBackend::Boring && s.name == "TextRef" && f.name == "pointee" {
+                    self.line("pointee: String::new(),");
+                } else if let Some(def) = &f.default {
                     let val = self.emit_field_default_value(&s.name, &f.name, &f.ty, def);
                     self.line(&format!("{}: {},", escape_rust_keyword(&f.name), val));
                 } else if is_transient {
@@ -605,6 +641,9 @@ impl Transpiler {
                 } else {
                     self.line(&format!("{}: None,", escape_rust_keyword(&f.name)));
                 }
+            }
+            if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets") && !s.type_params.is_empty() {
+                self.line("_phantom: std::marker::PhantomData,");
             }
             self.indent -= 1;
             self.line("}");
@@ -823,6 +862,25 @@ impl Transpiler {
                 self.blank();
                 self.line(&format!("impl Resource for {} {{}}", s.name));
                 self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", s.name));
+            }
+            if s.name == "Vec2" {
+                self.blank();
+                self.line("impl Vec2 { pub const ONE: Vec2 = Vec2 { x: 1.0, y: 1.0 }; }");
+                self.line("impl std::ops::Mul<f32> for Vec2 { type Output = Vec2; fn mul(self, rhs: f32) -> Vec2 { Vec2 { x: self.x * rhs, y: self.y * rhs } } }");
+            }
+            if matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d") && !s.type_params.is_empty() {
+                let tp = &s.type_params[0];
+                self.blank();
+                if s.name == "Handle" {
+                    self.line(&format!("impl<{tp}> Default for Handle<{tp}> {{ fn default() -> Self {{ Handle {{ id: 0, _phantom: std::marker::PhantomData }} }} }}"));
+                } else if s.name == "Assets" {
+                    self.line(&format!("impl<{tp}> Default for Assets<{tp}> {{ fn default() -> Self {{ Assets {{ next_handle: 1, _phantom: std::marker::PhantomData }} }} }}"));
+                } else {
+                    self.line(&format!("impl<{tp}> Default for MeshMaterial2d<{tp}> {{ fn default() -> Self {{ MeshMaterial2d {{ material: Handle::default() }} }} }}"));
+                }
+            }
+            if s.protocols.iter().any(|p| p == "Deref") && s.fields.len() == 1 {
+                self.ecs_deref_structs.insert(s.name.clone(), s.fields[0].name.clone());
             }
         }
 
@@ -1375,8 +1433,17 @@ impl Transpiler {
             base_ret
         };
         let ret_s = if ret_ty == "()" { String::new() } else { format!(" -> {}", ret_ty) };
-        let _ = type_name;
-        self.line(&format!("{}fn {}({}){} {{", vis, fn_name, params_s, ret_s));
+        let const_kw = if self.config.ecs_backend == EcsBackend::Boring
+            && !self.inside_trait_impl
+            && !tm.throws
+            && matches!(type_name, "Color" | "Vec2" | "Vec3")
+            && matches!(tm.name.as_str(), "srgb" | "srgba" | "new" | "splat")
+        {
+            "const "
+        } else {
+            ""
+        };
+        self.line(&format!("{}{}fn {}({}){} {{", vis, const_kw, fn_name, params_s, ret_s));
         self.indent += 1;
         let prev_setter = std::mem::replace(&mut self.in_type_setter, matches!(tm.kind, TypeMethodKind::Set));
         // Same save/restore-around-emit_body dance as emit_fn (emit_top.rs) -- `in_throws`
@@ -1537,7 +1604,15 @@ impl Transpiler {
         let send_sync = matches!(self.config.threading, crate::transpiler::ThreadingMode::Multi)
             && !trait_name.contains('<')
             && self.trait_method_names.contains_key(trait_name);
-        type_params_impl_bounded_extra_str(&s.type_params, &s.where_clause, if send_sync { " + Send + Sync" } else { "" })
+        let needs_static = self.downcast_traits.contains(trait_name)
+            || (self.config.ecs_backend == EcsBackend::Boring && matches!(trait_name, "Component" | "Resource"));
+        let extra = match (send_sync, needs_static) {
+            (true, true) => " + Send + Sync + 'static",
+            (true, false) => " + Send + Sync",
+            (false, true) => " + 'static",
+            (false, false) => "",
+        };
+        type_params_impl_bounded_extra_str(&s.type_params, &s.where_clause, extra)
     }
 
     pub(crate) fn emit_conversion(&mut self, conv: &AsDecl) {
@@ -2936,6 +3011,15 @@ impl Transpiler {
             }
         }
 
+        if self.config.ecs_backend == EcsBackend::Boring && e.type_params.is_empty() {
+            if e.name == "FontSize" {
+                self.blank();
+                self.line("impl Default for FontSize { fn default() -> Self { FontSize::Px(0.0) } }");
+            } else if e.name == "Val" {
+                self.blank();
+                self.line("impl Default for Val { fn default() -> Self { Val::Auto } }");
+            }
+        }
         if self.config.ecs_backend == EcsBackend::Boring && self.downcast_traits.contains("Resource") && is_unit_enum && e.type_params.is_empty() && !e.variants.is_empty() && e.name != "Schedule" {
             self.blank();
             self.line(&format!("impl Resource for {} {{}}", e.name));

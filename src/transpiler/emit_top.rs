@@ -2909,6 +2909,8 @@ impl Transpiler {
                     // the implementing methods' exactly.
                     lent_ty = crate::transpiler::infer_qualifiers::apply_inferred_qual(ty, OwnerQual::BorrowMut);
                     &lent_ty
+                } else if self.config.ecs_backend == EcsBackend::Boring && matches!(ty.name(), Some("KeyCode")) {
+                    ty
                 } else if needs_inference {
                     if let Some(qual) = self.decided_qual(&p.name).as_ref() {
                         inferred_ty = crate::transpiler::infer_qualifiers::apply_inferred_qual(ty, qual.clone());

@@ -150,6 +150,8 @@ pub struct TranspileConfig {
     pub is_gpu_target: bool,
     /// CPU/SIMD host backend: preserves block dimensions in dispatch calls.
     pub is_simd_target: bool,
+    /// Single-target wgpu with dynamic block sizes: emits `dispatch_block(gx, gy, gz, bx, by, bz)`.
+    pub wgpu_dynamic_block: bool,
     /// True when the GPU target's own host backend already owns top-level kernel/Screen
     /// construction, dispatch, and read-back entirely by itself (wgpu's `emit_screen_main`,
     /// for a `Screen`-using program: kernel instances become `__App` struct fields and the
@@ -239,6 +241,7 @@ impl Default for TranspileConfig {
             gpu_kernel_generic_names: std::collections::HashMap::new(),
             is_gpu_target: false,
             is_simd_target: false,
+            wgpu_dynamic_block: false,
             gpu_top_level_handled_by_host: false,
             screen_setup: None,
             external_tuple_structs: Vec::new(),
@@ -1237,6 +1240,7 @@ struct Transpiler {
     pub(crate) downcast_traits: std::collections::HashSet<String>,
     /// The `BoringAnyCast` helper trait has been emitted (once per output crate).
     pub(crate) any_cast_helper_emitted: bool,
+    pub(crate) ecs_deref_structs: std::collections::HashMap<String, String>,
     /// trait_name → set of type-level (associated-function, no `self`) method names declared
     /// via `type def`/`type req` in that trait's `type_signatures`. Mirrors
     /// `trait_method_names` but for the type-level side, so a struct's matching `type_methods`
@@ -2141,6 +2145,7 @@ impl Transpiler {
             type_traits: crate::downcast::TypeTraits::default(),
             downcast_traits: std::collections::HashSet::new(),
             any_cast_helper_emitted: false,
+            ecs_deref_structs: std::collections::HashMap::new(),
             trait_type_method_names: std::collections::HashMap::new(),
             // Seeding `Introspect`'s req/def signature here, once and globally, is what
             // lets `method_is_req_or_task` (emit_top.rs) recognize `p.introspect()` as
@@ -4136,8 +4141,10 @@ impl Transpiler {
     fn top_level_let_external_call(&self, s: &LetStmt) -> Option<(String, String)> {
         let ExprKind::MethodCall(obj, method, _) = &s.value.as_ref()?.kind else { return None };
         let ExprKind::Var(type_name) = &obj.kind else { return None };
+        let is_ecs_stdlib_type = self.config.ecs_backend == EcsBackend::Boring
+            && matches!(type_name.as_str(), "Color" | "Vec2" | "Vec3" | "FontSize" | "Val" | "Transform" | "Sprite");
         if type_name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
-            && !self.user_types.contains(type_name.as_str())
+            && (!self.user_types.contains(type_name.as_str()) || is_ecs_stdlib_type)
         {
             Some((type_name.clone(), method.clone()))
         } else {
@@ -4575,6 +4582,9 @@ impl Transpiler {
     /// `boring.toml` `[derives]` supplement — see `TranspileConfig::known_derives`'s doc
     /// comment). Purely additive, same relationship as `is_known_external_tuple_struct`.
     fn is_known_derivable_trait(&self, name: &str) -> bool {
+        if self.config.ecs_backend == EcsBackend::Boring && matches!(name, "Component" | "Resource" | "Event" | "Deref") {
+            return false;
+        }
         if self.config.known_derives.iter().any(|s| s == name) {
             return true;
         }

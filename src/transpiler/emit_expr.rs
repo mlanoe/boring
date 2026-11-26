@@ -6586,6 +6586,13 @@ impl Transpiler {
             // `Default::default()`.
             if has_default_rest {
                 fields.push("..Default::default()".to_string());
+            } else if self.config.ecs_backend == EcsBackend::Boring
+                && matches!(name.split('<').next().unwrap_or(name), "Handle" | "Assets")
+            {
+                fields.push("_phantom: std::marker::PhantomData".to_string());
+            }
+            if self.config.ecs_backend == EcsBackend::Boring && name == "TextRef" {
+                return "TextRef::new()".to_string();
             }
             format!("{} {{ {} }}", name, fields.join(", "))
         } else {
@@ -7646,6 +7653,34 @@ impl Transpiler {
                 return Some(format!("__boring_trigger_{ename}(__world, &{emitted})"));
             }
         }
+        if method == "clone" && args.is_empty() {
+            if let ExprKind::Var(v) = &obj.kind {
+                if let Some(st) = self.var_struct_types.get(v) {
+                    if let Some(field) = self.ecs_deref_structs.get(st) {
+                        return Some(format!("{v}.{field}.clone()"));
+                    }
+                }
+            }
+        }
+        if is_commands && matches!(method, "insert_resource" | "insertResource") && args.len() == 1 {
+            let res_expr = &args[0].value;
+            let res_name = match &res_expr.kind {
+                ExprKind::Call(c, _) => match &c.kind {
+                    ExprKind::Var(n) => Some(n.clone()),
+                    _ => None,
+                },
+                _ => self.resolve_expr_type(res_expr).and_then(|t| t.name().map(|s| s.to_string())),
+            };
+            if let Some(rname) = res_name {
+                let emitted = self.emit_expr(res_expr);
+                return Some(format!(
+                    "__world.insertResource(Arc::<str>::from(\"{rname}\"), (Arc::new({emitted}) as Arc<dyn Resource>))"
+                ));
+            }
+        }
+        if matches!(method, "with_children" | "withChildren") && args.len() == 1 {
+            return Some("()".to_string());
+        }
         if is_commands && method == "spawn" {
             let mut stmts = Vec::new();
             stmts.push("let __e = __world.spawnEmpty();".to_string());
@@ -7660,6 +7695,18 @@ impl Transpiler {
                 }
             }
             for ce in comp_exprs {
+                if let Some(Type::Tuple(elem_tys)) = self.resolve_expr_type(ce) {
+                    let emitted = self.emit_expr(ce);
+                    stmts.push(format!("let __bundle = {emitted};"));
+                    for (idx, elem_ty) in elem_tys.iter().enumerate() {
+                        if let Some(cname) = elem_ty.name() {
+                            stmts.push(format!(
+                                "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new(__bundle.{idx}) as Arc<dyn Component>));"
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 let comp_name = match &ce.kind {
                     ExprKind::Call(c, _) => match &c.kind {
                         ExprKind::Var(n) => Some(n.clone()),

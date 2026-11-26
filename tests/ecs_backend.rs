@@ -485,3 +485,42 @@ def check_fb(Framebuffer fb):
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn breakout_boring_window_transpiles_cleanly() {
+    let breakout_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("breakout-boring/boring/breakout.br");
+    assert!(breakout_src.exists(), "missing {:?}", breakout_src);
+
+    let dir = std::env::temp_dir().join("boring_ecs_breakout_win_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args([
+            "build",
+            "--ecs",
+            "boring",
+            "--window",
+            "--output-dir",
+            dir.to_str().unwrap(),
+            breakout_src.to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed to build breakout with --ecs boring --window");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let main_rs = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
+    assert!(main_rs.contains("pub fn run_ecs_window("), "expected run_ecs_window");
+    assert!(main_rs.contains("pub fn render_ecs_2d("), "expected render_ecs_2d");
+    assert!(main_rs.contains("pub fn spawn_ball("), "expected spawn_ball");
+    assert!(main_rs.contains("pub fn play_collision_sound("), "expected play_collision_sound");
+
+    let ecs_rs = std::fs::read_to_string(dir.join("src/ecs.rs")).unwrap();
+    assert!(ecs_rs.contains("pub struct Framebuffer"), "expected Framebuffer in ecs.rs");
+    assert!(ecs_rs.contains("impl Vec2 { pub const ONE: Vec2"), "expected Vec2::ONE");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

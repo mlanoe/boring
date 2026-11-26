@@ -31,8 +31,6 @@ pub trait Event:
 pub struct On<E>:
     pub E event
 
-pub use Trigger<E> as On<E>
-
 # ── Entity ────────────────────────────────────────────────────────────────────
 
 pub struct Entity:
@@ -50,6 +48,9 @@ pub struct Entity:
 pub struct Vec2:
     pub var float32 x = 0.0
     pub var float32 y = 0.0
+
+    pub type req Vec2 new(float32 x, float32 y):
+        Vec2(x = x, y = y)
 
     type req Vec2 splat(float32 v):
         Vec2(x = v, y = v)
@@ -73,6 +74,9 @@ pub struct Vec3:
     pub var float32 x = 0.0
     pub var float32 y = 0.0
     pub var float32 z = 0.0
+
+    pub type req Vec3 new(float32 x, float32 y, float32 z):
+        Vec3(x = x, y = y, z = z)
 
     type req Vec3 splat(float32 v):
         Vec3(x = v, y = v, z = v)
@@ -173,6 +177,7 @@ pub struct Time as Resource:
         delta = dt
         elapsed += dt
 
+@derive(Debug, Clone, Copy, PartialEq, Eq, Hash)
 pub enum KeyCode:
     ArrowLeft
     ArrowRight
@@ -205,32 +210,26 @@ pub struct ButtonInput as Resource:
     var mut {string} just_pressed = {}
     var mut {string} just_released = {}
 
-    req bool pressed(string key):
+    req bool pressedKey(string key):
         held.contains(key)
 
     req bool pressed(KeyCode key):
         held.contains(key.keyName())
 
-    req bool justPressed(string key):
+    req bool justPressedKey(string key):
         just_pressed.contains(key)
 
     req bool justPressed(KeyCode key):
         just_pressed.contains(key.keyName())
 
-    req bool just_pressed(string key):
-        just_pressed.contains(key)
-
     req bool just_pressed(KeyCode key):
         just_pressed.contains(key.keyName())
 
-    req bool justReleased(string key):
+    req bool justReleasedKey(string key):
         just_released.contains(key)
 
     req bool justReleased(KeyCode key):
         just_released.contains(key.keyName())
-
-    req bool just_released(string key):
-        just_released.contains(key)
 
     req bool just_released(KeyCode key):
         just_released.contains(key.keyName())
@@ -257,6 +256,16 @@ pub struct ButtonInput as Resource:
             held.remove(k)
             just_released.insert(k)
 
+    def void pressKey(string key):
+        if !held.contains(key):
+            just_pressed.insert(key)
+        held.insert(key)
+
+    def void releaseKey(string key):
+        if held.contains(key):
+            held.remove(key)
+            just_released.insert(key)
+
     def void clearFrame():
         just_pressed.clear()
         just_released.clear()
@@ -275,10 +284,8 @@ pub struct AudioPlayer as Component:
 pub struct AssetServer as Resource:
     var int next_handle = 1
 
-    def Handle<AudioSource> load(string path):
-        let id = next_handle
-        next_handle += 1
-        Handle<AudioSource>(id = id)
+    req Handle<AudioSource> load(string path):
+        Handle<AudioSource>(id = 1)
 
 pub struct Mesh:
     pub int kind = 0
@@ -295,7 +302,7 @@ pub struct ColorMaterial:
 pub struct Assets<T> as Resource:
     var int next_handle = 1
 
-    def Handle<T> add(T asset):
+    def Handle<T> add<U>(U asset):
         let id = next_handle
         next_handle += 1
         Handle<T>(id = id)
@@ -321,7 +328,7 @@ pub enum PositionType:
 pub struct Text as Component:
     pub var string value = ""
 
-    type req Text new(string s):
+    pub type req Text new(string s):
         Text(value = s)
 
 pub struct TextSpan as Component:

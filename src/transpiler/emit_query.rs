@@ -492,10 +492,11 @@ impl Transpiler {
             return true;
         }
         if let Some(t) = &p.ty {
-            if self.is_resource_type(t) {
+            let inner_t = t.without_mut();
+            if self.is_resource_type(inner_t) {
                 return true;
             }
-            match t {
+            match inner_t {
                 Type::Generic(name, _) => {
                     if matches!(
                         name.as_str(),
@@ -510,12 +511,13 @@ impl Transpiler {
                             | "MessageWriter"
                             | "Query"
                             | "Commands"
+                            | "Assets"
                     ) {
                         return true;
                     }
                 }
                 Type::Named(name) => {
-                    if matches!(name.as_str(), "Commands" | "TextUiWriter" | "Time") {
+                    if matches!(name.as_str(), "Commands" | "TextUiWriter" | "Time" | "AssetServer") {
                         return true;
                     }
                     if name.starts_with("Res<")
@@ -1452,24 +1454,32 @@ impl Transpiler {
         let mut bound_res_names: std::collections::HashSet<String> = std::collections::HashSet::new();
         for p in &system_params {
             let Some(ty) = &p.ty else { continue };
-            let Some(ty_name) = ty.name() else { continue };
+            let ty_name = match ty.without_mut() {
+                Type::Named(n) | Type::Generic(n, _) => n.as_str(),
+                _ => match ty.without_mut().name() {
+                    Some(n) => n,
+                    None => continue,
+                },
+            };
             if ty_name == "Commands" {
                 continue;
             }
-            let is_mut = matches!(ty, Type::Mut(_))
+            let full_ty = self.emit_type(ty.without_mut());
+            let is_mut = p.mutable
+                || ty.grants_mut()
                 || usage.mut_resources.contains(&p.name)
-                || usage.mut_resources.iter().any(|r| r == ty_name);
+                || usage.mut_resources.iter().any(|r| r == ty_name || r == &full_ty);
             self.known_local_vars.insert(p.name.clone());
             self.var_struct_types.insert(p.name.clone(), ty_name.to_string());
             self.var_struct_type.insert(p.name.clone(), ty_name.to_string());
             let mut_kw = if is_mut { "mut " } else { "" };
             self.line(&format!(
-                "let {mut_kw}{pname}: {ty_name} = __world.getResource(Arc::<str>::from(\"{ty_name}\")).and_then(|r| r.boring_as_any().downcast_ref::<{ty_name}>().cloned()).unwrap_or_default();",
+                "let {mut_kw}{pname}: {full_ty} = __world.getResource(Arc::<str>::from(\"{full_ty}\")).and_then(|r| r.boring_as_any().downcast_ref::<{full_ty}>().cloned()).unwrap_or_default();",
                 pname = p.name
             ));
-            bound_res_names.insert(ty_name.to_string());
+            bound_res_names.insert(full_ty.clone());
             if is_mut {
-                bound_res_types.push((p.name.clone(), ty_name.to_string(), true));
+                bound_res_types.push((p.name.clone(), full_ty, true));
             }
         }
         for res_var in usage.resources.iter().chain(usage.mut_resources.iter()) {
@@ -1532,7 +1542,7 @@ impl Transpiler {
                 let Some(ty) = &p.ty else { continue };
                 let Some(ty_name) = ty.name() else { continue };
                 let is_opt = matches!(ty, Type::Optional(_));
-                let is_mut = matches!(ty, Type::Mut(_));
+                let is_mut = p.mutable || ty.grants_mut();
                 let mut_kw = if is_mut { "mut " } else { "" };
                 self.known_local_vars.insert(p.name.clone());
                 self.var_struct_types.insert(p.name.clone(), ty_name.to_string());
@@ -1578,7 +1588,7 @@ impl Transpiler {
             }
             for p in &component_params {
                 if let Some(ty) = &p.ty {
-                    if matches!(ty, Type::Mut(_)) {
+                    if p.mutable || ty.grants_mut() {
                         if let Some(ty_name) = ty.name() {
                             if ty_name != "Entity" {
                                 self.line(&format!(
