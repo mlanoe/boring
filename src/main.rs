@@ -1891,6 +1891,7 @@ Flags:
     --mode <m>              Memory mode: strict (default) or managed
     --threading <t>         multi (default) or single
     --ecs <backend>         ECS backend: bevy (default) or boring
+    --window                Open a native 2D window when using --ecs boring
     --output-dir <dir>      Directory to write the generated project into
     --inline-auto-bytes <n> Size threshold for automatic 'inline qualifier inference
     --instrument            Instrument functions (coverage + trace journals)
@@ -2193,6 +2194,7 @@ fn parse_build_command(build_args: &[String]) {
     let mut mode = TranspileMode::Strict;
     let mut threading = ThreadingMode::Multi;
     let mut ecs_override: Option<transpiler::EcsBackend> = None;
+    let mut ecs_window = false;
     let mut inline_auto_bytes: usize = 256;
     let mut instrument = false;
     let mut sanitize: Option<&'static str> = None;
@@ -2280,6 +2282,7 @@ fn parse_build_command(build_args: &[String]) {
                     }
                 }
             }
+            "--window" => ecs_window = true,
             "--output-dir" => {
                 i += 1;
                 match build_args.get(i) {
@@ -2486,7 +2489,7 @@ fn parse_build_command(build_args: &[String]) {
     }
 
     let ecs_backend = ecs_override.unwrap_or(transpiler::EcsBackend::Bevy);
-    let config = TranspileConfig { mode, threading, ecs_backend, inline_auto_bytes, instrument, sanitize, source_dir: PathBuf::new(), gpu_kernels: Vec::new(), gpu_kernel_generic_names: std::collections::HashMap::new(), is_gpu_target: false, is_simd_target: false, gpu_top_level_handled_by_host: false, screen_setup: None, external_tuple_structs: Vec::new(), external_const_fns: Vec::new(), external_optional_fields: Vec::new(), known_derives: Vec::new(), deps: std::collections::HashMap::new(), external_fns: Vec::new(), external_field_types: Vec::new(), unified_routing: false };
+    let config = TranspileConfig { mode, threading, ecs_backend, ecs_window, inline_auto_bytes, instrument, sanitize, source_dir: PathBuf::new(), gpu_kernels: Vec::new(), gpu_kernel_generic_names: std::collections::HashMap::new(), is_gpu_target: false, is_simd_target: false, gpu_top_level_handled_by_host: false, screen_setup: None, external_tuple_structs: Vec::new(), external_const_fns: Vec::new(), external_optional_fields: Vec::new(), known_derives: Vec::new(), deps: std::collections::HashMap::new(), external_fns: Vec::new(), external_field_types: Vec::new(), unified_routing: false };
 
     if emit_rust {
         match file {
@@ -3316,6 +3319,11 @@ fn emit_rust_to_dir(path: &str, version: &str, config: transpiler::TranspileConf
     } else {
         format!("\n{}\n", extra_deps.join("\n"))
     };
+    let window_deps = if rust_code.contains("pub fn run_ecs_window(") {
+        "\nwinit = \"0.28\"\nsoftbuffer = \"0.3\""
+    } else {
+        ""
+    };
     let cargo_toml = format!(
         r#"[package]
 name = "{stem}"
@@ -3328,7 +3336,7 @@ path = "src/main.rs"
 
 [dependencies]
 tokio = {{ version = "1", features = ["full"] }}
-half = {{ version = "2", features = ["bytemuck", "serde"] }}{stream_deps}{log_dep}{thiserror_dep}{reqwest_dep}{tokio_util_dep}{serde_dep}{unicode_dep}{local_channel_dep}{user_deps}"#
+half = {{ version = "2", features = ["bytemuck", "serde"] }}{stream_deps}{log_dep}{thiserror_dep}{reqwest_dep}{tokio_util_dep}{serde_dep}{unicode_dep}{local_channel_dep}{window_deps}{user_deps}"#
     );
     let cargo_path = project_dir.join("Cargo.toml");
     if let Err(e) = std::fs::write(&cargo_path, cargo_toml) {

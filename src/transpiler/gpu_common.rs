@@ -396,3 +396,62 @@ pub(crate) fn unaryop_rust(op: &UnaryOp) -> &'static str {
         UnaryOp::BitNot => "!",
     }
 }
+
+fn type_uses_f64(ty: &Type) -> bool {
+    match ty {
+        Type::Float64 => true,
+        Type::Named(n) => matches!(n.as_str(), "float" | "float64" | "f64"),
+        Type::Array(inner)
+        | Type::ArrayN(inner, _)
+        | Type::ArrayNExpr(inner, _)
+        | Type::LabeledArray(inner, _)
+        | Type::Qualified(inner, _)
+        | Type::Optional(inner)
+        | Type::Mut(inner) => type_uses_f64(inner),
+        Type::Tuple(elems) => elems.iter().any(type_uses_f64),
+        _ => false,
+    }
+}
+
+fn expr_uses_f64(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Cast(inner, ty) => type_uses_f64(ty) || expr_uses_f64(inner),
+        ExprKind::BinOp(_, l, r) | ExprKind::Assign(l, r) | ExprKind::Index(l, r) => {
+            expr_uses_f64(l) || expr_uses_f64(r)
+        }
+        ExprKind::UnaryOp(_, x) | ExprKind::Field(x, _) => expr_uses_f64(x),
+        ExprKind::Call(c, args) | ExprKind::MethodCall(c, _, args) => {
+            expr_uses_f64(c) || args.iter().any(|a| expr_uses_f64(&a.value))
+        }
+        ExprKind::Array(xs) | ExprKind::Tuple(xs) => xs.iter().any(expr_uses_f64),
+        _ => false,
+    }
+}
+
+fn stmts_use_f64(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|s| match s {
+        Stmt::Let(l) => l.ty.as_ref().is_some_and(type_uses_f64) || l.value.as_ref().is_some_and(expr_uses_f64),
+        Stmt::Expr(e) => expr_uses_f64(e),
+        Stmt::Return(r) => r.value.as_ref().is_some_and(expr_uses_f64),
+        Stmt::If(s) => {
+            s.branches.iter().any(|(c, b)| expr_uses_f64(c) || stmts_use_f64(b))
+                || s.else_body.as_ref().is_some_and(|b| stmts_use_f64(b))
+        }
+        Stmt::While(s) => expr_uses_f64(&s.condition) || stmts_use_f64(&s.body),
+        Stmt::For(s) => expr_uses_f64(&s.iterable) || stmts_use_f64(&s.body),
+        Stmt::Loop(b) => stmts_use_f64(&b.body),
+        _ => false,
+    })
+}
+
+/// True when a kernel cannot run on `wgpu`/`metal` in a multi-target build
+/// (either `@only(.cpu)` or using `float64` which WGSL/MSL lack).
+pub(crate) fn kernel_uses_f64_or_cpu_only(k: &KernelDecl) -> bool {
+    k.only == Some(DeviceClass::Cpu)
+        || k.fields.iter().any(|f| type_uses_f64(&f.ty))
+        || k.methods.iter().any(|m| {
+            m.return_ty.as_ref().is_some_and(type_uses_f64)
+                || m.params.iter().any(|p| p.ty.as_ref().is_some_and(type_uses_f64))
+                || stmts_use_f64(&m.body)
+        })
+}

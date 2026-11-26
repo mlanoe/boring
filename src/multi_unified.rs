@@ -230,6 +230,11 @@ pub struct BackendInfo {
     pub max_threads: isize,
     /// Maximum shared / workgroup memory per block in bytes (`0` when unknown / CPU).
     pub max_shared_mem: isize,
+    /// Number of multiprocessors / compute units / CPU threads (`0` when unknown).
+    pub compute_units: isize,
+    /// Compute capability major/minor (CUDA; `0` elsewhere).
+    pub compute_capability_major: isize,
+    pub compute_capability_minor: isize,
     pub has_f16: bool,
     pub has_f64: bool,
     pub has_i64: bool,

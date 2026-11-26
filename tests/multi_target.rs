@@ -697,7 +697,7 @@ mut k = Bump([1.0 as float32, 2.0])
 kernel:
     k(block = 2, grid = 1)
 for b in kernel.backends():
-    print "{b.name} {b.vendor} {b.simd_isa} lanes={b.simd_lanes} threads={b.cpu_threads} f16={b.has_f16} f64={b.has_f64} i64={b.has_i64} uni={b.has_unified_memory}"
+    print "{b.name} {b.vendor} {b.simdIsa} lanes={b.simdLanes} threads={b.cpuThreads} cu={b.computeUnits} cc={b.computeCapabilityMajor}.{b.computeCapabilityMinor} f16={b.hasF16} f64={b.hasF64} i64={b.hasI64} uni={b.hasUnifiedMemory}"
 "#).unwrap();
 
     // 1. Interpreter
@@ -721,6 +721,41 @@ for b in kernel.backends():
     let cache = dir.join("cache");
     let (multi_stdout, _) = run_crate(&dir, &cache, &[("BORING_BACKEND", "simd")]);
     assert!(multi_stdout.contains("cpu cpu ") && multi_stdout.contains("f64=true"), "{multi_stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn multi_target_keeps_wgpu_for_f32_when_program_also_has_f64_kernel() {
+    let dir = project("f64_fallback");
+    std::fs::write(source(&dir), r#"
+kernel K64:
+    mut [float64]'unified buf
+    init([float64]'unified data):
+        buf = data
+    def ():
+        buf[.thread.x] = buf[.thread.x] + 1.0
+
+kernel K32:
+    mut [float32]'unified buf
+    init([float32]'unified data):
+        buf = data
+    def ():
+        buf[.thread.x] = buf[.thread.x] + 1.0
+
+mut k64 = K64([1.0, 2.0])
+mut k32 = K32([1.0 as float32, 2.0 as float32])
+kernel:
+    k64(block = 2, grid = 1)
+    k32(block = 2, grid = 1)
+print "{k64.buf[1]} {k32.buf[1]}"
+"#).unwrap();
+    let out = build(&dir, "wgpu,simd");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let wgsl = std::fs::read_to_string(root(&dir).join("shaders/main.wgsl")).unwrap();
+    assert!(wgsl.contains("K32_main") && !wgsl.contains("K64_main"), "expected K32 in WGSL and K64 skipped:\n{wgsl}");
+    let cache = dir.join("cache");
+    let (stdout, _) = run_crate(&dir, &cache, &[("BORING_BACKEND", "wgpu,simd")]);
+    assert_eq!(stdout.trim(), "3 3");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

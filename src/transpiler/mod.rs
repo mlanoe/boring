@@ -101,6 +101,9 @@ pub struct TranspileConfig {
     pub mode: TranspileMode,
     pub threading: ThreadingMode,
     pub ecs_backend: EcsBackend,
+    /// When true with `EcsBackend::Boring`, emit a windowed `winit` + `softbuffer`
+    /// event loop (`run_ecs_window`) instead of the headless `run_ecs_app` loop.
+    pub ecs_window: bool,
     /// Stack size threshold for auto-boxing (default: 256 bytes). Types larger than this
     /// are silently promoted to Box<T>. Configurable via `--inline-auto-bytes N`.
     pub inline_auto_bytes: usize,
@@ -226,6 +229,7 @@ impl Default for TranspileConfig {
             mode: TranspileMode::Strict,
             threading: ThreadingMode::Multi,
             ecs_backend: EcsBackend::Bevy,
+            ecs_window: false,
             inline_auto_bytes: 256,
             instrument: false,
             sanitize: None::<&'static str>,
@@ -3765,7 +3769,11 @@ impl Transpiler {
                 self.indent += 1;
                 if self.config.ecs_backend == EcsBackend::Boring {
                     self.line("let mut app = build_app();");
-                    self.line("run_ecs_app(&mut app);");
+                    if self.config.ecs_window {
+                        self.line("run_ecs_window(&mut app);");
+                    } else {
+                        self.line("run_ecs_app(&mut app);");
+                    }
                 } else {
                     self.line("build_app().run();");
                 }

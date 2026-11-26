@@ -211,7 +211,7 @@ fn transpile_simd_with(program: &Program, stem: &str, version: &str, unified: bo
     // `kernel.backends()`: the router's ranked backends in a multi-target build, else the CPU.
     if unified {
         e.raw(super::unified::BACKEND_STRUCT);
-        e.raw("#[allow(dead_code)] fn __boring_backends() -> Vec<__BoringBackend> { crate::unified::backends().into_iter().map(|b| __BoringBackend { name: b.name.into(), kind: b.kind.into(), class: b.class.into(), score: b.score, load: b.load as isize, device: b.device.into(), vendor: b.vendor.into(), total_mem: b.total_mem, warp_size: b.warp_size, simd_lanes: b.simd_lanes, simd_isa: b.simd_isa.into(), cpu_threads: b.cpu_threads, max_threads: b.max_threads, max_shared_mem: b.max_shared_mem, has_f16: b.has_f16, has_f64: b.has_f64, has_i64: b.has_i64, has_subgroups: b.has_subgroups, has_unified_memory: b.has_unified_memory }).collect() }\n");
+        e.raw("#[allow(dead_code)] fn __boring_backends() -> Vec<__BoringBackend> { crate::unified::backends().into_iter().map(|b| __BoringBackend { name: b.name.into(), kind: b.kind.into(), class: b.class.into(), score: b.score, load: b.load as isize, device: b.device.into(), vendor: b.vendor.into(), totalMem: b.total_mem, warpSize: b.warp_size, simdLanes: b.simd_lanes, simdIsa: b.simd_isa.into(), cpuThreads: b.cpu_threads, maxThreads: b.max_threads, maxSharedMem: b.max_shared_mem, computeUnits: b.compute_units, computeCapabilityMajor: b.compute_capability_major, computeCapabilityMinor: b.compute_capability_minor, hasF16: b.has_f16, hasF64: b.has_f64, hasI64: b.has_i64, hasSubgroups: b.has_subgroups, hasUnifiedMemory: b.has_unified_memory }).collect() }\n");
     } else {
         e.raw(&super::unified::single_backends_fn_with(
             "cpu", "cpu", "\"cpu\"",
@@ -226,6 +226,9 @@ fn transpile_simd_with(program: &Program, stem: &str, version: &str, unified: bo
                 cpu_threads: "threads",
                 max_threads: "0",
                 max_shared_mem: "0",
+                compute_units: "threads",
+                compute_capability_major: "0",
+                compute_capability_minor: "0",
                 has_f16: "true",
                 has_f64: "true",
                 has_i64: "true",

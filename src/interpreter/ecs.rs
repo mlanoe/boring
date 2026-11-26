@@ -161,6 +161,14 @@ impl EcsState {
         self.time_elapsed += self.time_delta;
         self.just_pressed_keys.clear();
         self.just_released_keys.clear();
+        if let Some(Value::Object(o)) = self.resources.get("ButtonInput").cloned() {
+            let mut inner = o.borrow_mut();
+            for (k, v) in &mut inner.fields {
+                if k == "just_pressed" || k == "just_released" {
+                    *v = Value::Set(Vec::new());
+                }
+            }
+        }
     }
 }
 
@@ -364,6 +372,30 @@ impl Interpreter {
                 Item::Struct(s) if s.is_resource || s.is_game => {
                     if !self.ecs.resources.contains_key(&s.name) {
                         if let Ok(val) = self.instantiate_default_struct(s) {
+                            if s.is_game {
+                                if let Value::Object(o) = &val {
+                                    let inner = o.borrow();
+                                    let w = inner.fields.iter().find(|(k, _)| k == "width").and_then(|(_, v)| match v {
+                                        Value::Int(i) => Some(*i),
+                                        _ => None,
+                                    }).unwrap_or(800);
+                                    let h = inner.fields.iter().find(|(k, _)| k == "height").and_then(|(_, v)| match v {
+                                        Value::Int(i) => Some(*i),
+                                        _ => None,
+                                    }).unwrap_or(600);
+                                    self.ecs.resources.insert(
+                                        "Framebuffer".to_string(),
+                                        make_object(
+                                            "Framebuffer".to_string(),
+                                            vec![
+                                                ("width".to_string(), Value::Int(w)),
+                                                ("height".to_string(), Value::Int(h)),
+                                                ("pixels".to_string(), Value::Array(Rc::new(Vec::new()))),
+                                            ],
+                                        ),
+                                    );
+                                }
+                            }
                             self.ecs.resources.insert(s.name.clone(), val.clone());
                             let lower = s.name.to_ascii_lowercase();
                             self.ecs.resources.insert(lower, val);
@@ -697,10 +729,141 @@ impl Interpreter {
                     self.run_ecs_system(comp.as_deref(), f)?;
                 }
             }
+            self.render_ecs_2d_frame(program);
             self.ecs.advance_tick();
         }
 
         Ok(())
+    }
+
+    fn render_ecs_2d_frame(&mut self, program: &Program) {
+        let has_renderables = self.ecs.alive.iter().enumerate().any(|(i, &a)| {
+            a && (self.ecs.components[i].contains_key("Sprite") || self.ecs.components[i].contains_key("Mesh2d"))
+        });
+        let dump_ppm = std::env::var_os("BORING_ECS_RENDER").is_some();
+        if !has_renderables && !dump_ppm {
+            return;
+        }
+        let Some(Value::Object(fb_rc)) = self.ecs.resources.get("Framebuffer").cloned() else {
+            return;
+        };
+        let (w, h) = {
+            let fb = fb_rc.borrow();
+            let w = fb.fields.iter().find(|(k, _)| k == "width").and_then(|(_, v)| match v {
+                Value::Int(i) => Some((*i).max(1) as usize),
+                _ => None,
+            }).unwrap_or(800);
+            let h = fb.fields.iter().find(|(k, _)| k == "height").and_then(|(_, v)| match v {
+                Value::Int(i) => Some((*i).max(1) as usize),
+                _ => None,
+            }).unwrap_or(600);
+            (w, h)
+        };
+
+        // Determine clear_color from @game resource if present
+        let mut clear_argb: u32 = 0xFF181818;
+        for item in &program.items {
+            if let Item::Struct(s) = item {
+                if s.is_game {
+                    if let Some(Value::Object(g)) = self.ecs.resources.get(&s.name) {
+                        for (k, v) in &g.borrow().fields {
+                            if matches!(k.as_str(), "clear_color" | "clearColor" | "background_color" | "backgroundColor") {
+                                clear_argb = pack_color_value(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut buf = vec![clear_argb; w * h];
+        // Collect renderable items sorted by Transform.translation.z
+        struct DrawItem { z: f32, cx: f32, cy: f32, sx: f32, sy: f32, color: u32, is_circle: bool }
+        let mut items = Vec::new();
+        for idx in 0..self.ecs.alive.len() {
+            if !self.ecs.alive[idx] { continue; }
+            let Some(trans) = self.ecs.components[idx].get("Transform") else { continue; };
+            let (cx, cy, z, sx, sy) = extract_transform(trans);
+            if let Some(sprite) = self.ecs.components[idx].get("Sprite") {
+                let (col, custom_sz) = extract_sprite(sprite);
+                let (rw, rh) = match custom_sz {
+                    Some((cw, ch)) => (cw * sx, ch * sy),
+                    None => (sx, sy),
+                };
+                items.push(DrawItem { z, cx, cy, sx: rw, sy: rh, color: col, is_circle: false });
+            } else if self.ecs.components[idx].get("Mesh2d").is_some() {
+                items.push(DrawItem { z, cx, cy, sx, sy, color: 0xFFFF8080, is_circle: true });
+            }
+        }
+        items.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
+
+        for d in items {
+            let screen_x = (w as f32) / 2.0 + d.cx;
+            let screen_y = (h as f32) / 2.0 - d.cy;
+            if d.is_circle {
+                let radius = (d.sx.abs() / 2.0).max(1.0);
+                let x0 = ((screen_x - radius).floor() as isize).max(0) as usize;
+                let x1 = ((screen_x + radius + 1.0).ceil() as isize).min(w as isize).max(0) as usize;
+                let y0 = ((screen_y - radius).floor() as isize).max(0) as usize;
+                let y1 = ((screen_y + radius + 1.0).ceil() as isize).min(h as isize).max(0) as usize;
+                let r2 = radius * radius;
+                for y in y0..y1 {
+                    let dy = (y as f32) + 0.5 - screen_y;
+                    let row = y * w;
+                    for x in x0..x1 {
+                        let dx = (x as f32) + 0.5 - screen_x;
+                        if dx * dx + dy * dy <= r2 {
+                            buf[row + x] = d.color;
+                        }
+                    }
+                }
+            } else {
+                let hw = d.sx.abs() / 2.0;
+                let hh = d.sy.abs() / 2.0;
+                let x0 = ((screen_x - hw).floor() as isize).max(0) as usize;
+                let x1 = ((screen_x + hw).ceil() as isize).min(w as isize).max(0) as usize;
+                let y0 = ((screen_y - hh).floor() as isize).max(0) as usize;
+                let y1 = ((screen_y + hh).ceil() as isize).min(h as isize).max(0) as usize;
+                for y in y0..y1 {
+                    let row = y * w;
+                    for x in x0..x1 {
+                        buf[row + x] = d.color;
+                    }
+                }
+            }
+        }
+
+        if dump_ppm {
+            let existing = self.global.borrow().get("ecs_screen");
+            match existing {
+                Some(Value::Screen { pixels, frame, .. }) => {
+                    *pixels.borrow_mut() = buf.clone();
+                    *frame.borrow_mut() += 1;
+                }
+                _ => {
+                    let screen = Value::Screen {
+                        width: Rc::new(std::cell::RefCell::new(w as u64)),
+                        height: Rc::new(std::cell::RefCell::new(h as u64)),
+                        title: "Boring ECS".to_string(),
+                        frame: Rc::new(std::cell::RefCell::new(1)),
+                        resized: Rc::new(std::cell::RefCell::new(false)),
+                        keys: Rc::new(std::cell::RefCell::new(Vec::new())),
+                        pixels: Rc::new(std::cell::RefCell::new(buf.clone())),
+                        created_at: Box::new(std::time::Instant::now()),
+                    };
+                    self.global.borrow_mut().define("ecs_screen", screen);
+                }
+            }
+        }
+
+        let val_buf: Vec<Value> = buf.into_iter().map(Value::Uint32).collect();
+        let mut fb = fb_rc.borrow_mut();
+        for (k, v) in &mut fb.fields {
+            if k == "pixels" {
+                *v = Value::Array(Rc::new(val_buf));
+                break;
+            }
+        }
     }
 
     fn system_state_matches(&self, f: &FnDecl) -> bool {
@@ -1062,6 +1225,70 @@ fn observer_event_name(f: &FnDecl) -> Option<String> {
         }
     }
     None
+}
+
+fn extract_f32(v: &Value) -> f32 {
+    match v {
+        Value::Float32(f) => *f,
+        Value::Float64(f) => *f as f32,
+        Value::Int(i) => *i as f32,
+        _ => 0.0,
+    }
+}
+
+fn pack_color_value(v: &Value) -> u32 {
+    if let Value::Object(o) = v {
+        let inner = o.borrow();
+        let get = |name: &str, def: f32| {
+            inner.fields.iter().find(|(k, _)| k == name).map(|(_, val)| extract_f32(val)).unwrap_or(def)
+        };
+        let r = (get("r", 1.0) * 255.0).clamp(0.0, 255.0) as u32;
+        let g = (get("g", 1.0) * 255.0).clamp(0.0, 255.0) as u32;
+        let b = (get("b", 1.0) * 255.0).clamp(0.0, 255.0) as u32;
+        let a = (get("a", 1.0) * 255.0).clamp(0.0, 255.0) as u32;
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+    0xFFFFFFFF
+}
+
+fn extract_vec3(v: &Value) -> (f32, f32, f32) {
+    if let Value::Object(o) = v {
+        let inner = o.borrow();
+        let get = |name: &str, def: f32| {
+            inner.fields.iter().find(|(k, _)| k == name).map(|(_, val)| extract_f32(val)).unwrap_or(def)
+        };
+        return (get("x", 0.0), get("y", 0.0), get("z", 0.0));
+    }
+    (0.0, 0.0, 0.0)
+}
+
+fn extract_transform(v: &Value) -> (f32, f32, f32, f32, f32) {
+    if let Value::Object(o) = v {
+        let inner = o.borrow();
+        let trans = inner.fields.iter().find(|(k, _)| k == "translation").map(|(_, val)| extract_vec3(val)).unwrap_or((0.0, 0.0, 0.0));
+        let scale = inner.fields.iter().find(|(k, _)| k == "scale").map(|(_, val)| extract_vec3(val)).unwrap_or((1.0, 1.0, 1.0));
+        return (trans.0, trans.1, trans.2, scale.0, scale.1);
+    }
+    (0.0, 0.0, 0.0, 1.0, 1.0)
+}
+
+fn extract_sprite(v: &Value) -> (u32, Option<(f32, f32)>) {
+    if let Value::Object(o) = v {
+        let inner = o.borrow();
+        let col = inner.fields.iter().find(|(k, _)| k == "color").map(|(_, val)| pack_color_value(val)).unwrap_or(0xFFFFFFFF);
+        let sz = inner.fields.iter().find(|(k, _)| k == "custom_size").and_then(|(_, val)| {
+            if let Value::Object(so) = val {
+                let s = so.borrow();
+                let x = s.fields.iter().find(|(k, _)| k == "x").map(|(_, x)| extract_f32(x)).unwrap_or(1.0);
+                let y = s.fields.iter().find(|(k, _)| k == "y").map(|(_, y)| extract_f32(y)).unwrap_or(1.0);
+                Some((x, y))
+            } else {
+                None
+            }
+        });
+        return (col, sz);
+    }
+    (0xFFFFFFFF, None)
 }
 
 fn sort_systems_topologically(systems: Vec<(Option<String>, FnDecl)>) -> Vec<(Option<String>, FnDecl)> {

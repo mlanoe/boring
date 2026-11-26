@@ -404,6 +404,7 @@ fn probe_hip_device_attributes(out_dir: &str, rocm_path: &str) {
 pub(crate) const BORING_HIP_ATTR_WARP_SIZE: i32 = -1;\n\
 pub(crate) const BORING_HIP_ATTR_MAX_THREADS_PER_BLOCK: i32 = -1;\n\
 pub(crate) const BORING_HIP_ATTR_SHARED_MEM_PER_BLOCK: i32 = -1;\n\
+pub(crate) const BORING_HIP_ATTR_MULTIPROCESSOR_COUNT: i32 = -1;\n\
 ").expect("failed to write boring_hip_attrs.rs fallback");
     };
 
@@ -411,10 +412,11 @@ pub(crate) const BORING_HIP_ATTR_SHARED_MEM_PER_BLOCK: i32 = -1;\n\
 #include <hip/hip_runtime_api.h>\n\
 #include <stdio.h>\n\
 int main(void) {\n\
-    printf(\"%d %d %d\\n\",\n\
+    printf(\"%d %d %d %d\\n\",\n\
            (int)hipDeviceAttributeWarpSize,\n\
            (int)hipDeviceAttributeMaxThreadsPerBlock,\n\
-           (int)hipDeviceAttributeMaxSharedMemoryPerBlock);\n\
+           (int)hipDeviceAttributeMaxSharedMemoryPerBlock,\n\
+           (int)hipDeviceAttributeMultiprocessorCount);\n\
     return 0;\n\
 }\n\
 ").is_err() {
@@ -450,15 +452,16 @@ int main(void) {\n\
         if !o.status.success() { return None; }
         let text = String::from_utf8_lossy(&o.stdout);
         let mut nums = text.split_whitespace().filter_map(|s| s.parse::<i32>().ok());
-        Some((nums.next()?, nums.next()?, nums.next()?))
+        Some((nums.next()?, nums.next()?, nums.next()?, nums.next()?))
     });
 
     match parsed {
-        Some((warp, max_threads, shared_mem)) => {
+        Some((warp, max_threads, shared_mem, cu)) => {
             std::fs::write(&attrs_rs, format!("\
 pub(crate) const BORING_HIP_ATTR_WARP_SIZE: i32 = {warp};\n\
 pub(crate) const BORING_HIP_ATTR_MAX_THREADS_PER_BLOCK: i32 = {max_threads};\n\
 pub(crate) const BORING_HIP_ATTR_SHARED_MEM_PER_BLOCK: i32 = {shared_mem};\n\
+pub(crate) const BORING_HIP_ATTR_MULTIPROCESSOR_COUNT: i32 = {cu};\n\
 ")).expect("failed to write boring_hip_attrs.rs");
         }
         None => {

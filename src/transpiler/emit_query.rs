@@ -1445,7 +1445,7 @@ impl Transpiler {
             self.line("let time: Time = __world.getResource(Arc::<str>::from(\"Time\")).and_then(|r| r.boring_as_any().downcast_ref::<Time>().cloned()).unwrap_or_default();");
         }
         if usage.has_input {
-            self.line("let input: ButtonInput = __world.getResource(Arc::<str>::from(\"ButtonInput\")).and_then(|r| r.boring_as_any().downcast_ref::<ButtonInput>().cloned()).unwrap_or_default();");
+            self.line("let mut input: ButtonInput = __world.getResource(Arc::<str>::from(\"ButtonInput\")).and_then(|r| r.boring_as_any().downcast_ref::<ButtonInput>().cloned()).unwrap_or_default();");
         }
 
         let mut bound_res_types: Vec<(String, String, bool)> = Vec::new();
@@ -1603,6 +1603,9 @@ impl Transpiler {
             self.line(&format!(
                 "__world.insertResource(Arc::<str>::from(\"{rust_ty}\"), (Arc::new({local_name}.clone()) as Arc<dyn Resource>));",
             ));
+        }
+        if usage.has_input {
+            self.line("__world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(input.clone()) as Arc<dyn Resource>);");
         }
         self.line("__commands.apply(__world);");
         if f.throws {

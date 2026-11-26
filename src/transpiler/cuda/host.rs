@@ -867,7 +867,7 @@ impl HostEmitter {
         self.line("#[allow(dead_code)] fn __boring_last_choice(_kernel: &str) -> std::sync::Arc<str> { \"cuda\".into() }");
         self.out.push_str(&crate::transpiler::unified::single_backends_fn_with(
             "cuda", "gpu", "\"discrete\"",
-            "let __ctx = boring_gpu_ctx(); let __dev = __ctx.name().unwrap_or_else(|_| \"cuda\".into()); let __warp = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE).unwrap_or(32) as isize; let __max_t = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK).unwrap_or(1024) as isize; let __max_s = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK).unwrap_or(0) as isize; let __mem = cudarc::driver::result::mem_get_info().map(|(_, t)| t as isize).unwrap_or(0); ",
+            "let __ctx = boring_gpu_ctx(); let __dev = __ctx.name().unwrap_or_else(|_| \"cuda\".into()); let __warp = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE).unwrap_or(32) as isize; let __max_t = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK).unwrap_or(1024) as isize; let __max_s = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK).unwrap_or(0) as isize; let __cu = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT).unwrap_or(0) as isize; let __cc_maj = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR).unwrap_or(0) as isize; let __cc_min = __ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR).unwrap_or(0) as isize; let __mem = cudarc::driver::result::mem_get_info().map(|(_, t)| t as isize).unwrap_or(0); ",
             crate::transpiler::unified::SingleBackendCaps {
                 device: "__dev",
                 vendor: "\"nvidia\"",
@@ -878,6 +878,9 @@ impl HostEmitter {
                 cpu_threads: "0",
                 max_threads: "__max_t",
                 max_shared_mem: "__max_s",
+                compute_units: "__cu",
+                compute_capability_major: "__cc_maj",
+                compute_capability_minor: "__cc_min",
                 has_f16: "true",
                 has_f64: "true",
                 has_i64: "true",

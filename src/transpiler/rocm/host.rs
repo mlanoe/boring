@@ -404,6 +404,9 @@ impl HipContext {
     fn max_shared_mem(&self) -> Result<i32, HipError> {
         self.get_attribute(BORING_HIP_ATTR_SHARED_MEM_PER_BLOCK, "max_shared_mem")
     }
+    fn multiprocessor_count(&self) -> Result<i32, HipError> {
+        self.get_attribute(BORING_HIP_ATTR_MULTIPROCESSOR_COUNT, "multiprocessor_count")
+    }
 
     fn get_attribute(&self, attr: i32, name: &str) -> Result<i32, HipError> {
         if attr < 0 {
@@ -786,7 +789,7 @@ impl HostEmitter {
         self.line("#[allow(dead_code)] fn __boring_last_choice(_kernel: &str) -> std::sync::Arc<str> { \"rocm\".into() }");
         self.out.push_str(&crate::transpiler::unified::single_backends_fn_with(
             "rocm", "gpu", "\"discrete\"",
-            "let __ctx = boring_gpu_ctx(); let __dev = __ctx.name().unwrap_or_else(|_| \"rocm\".into()); let __warp = __ctx.warp_size().unwrap_or(64) as isize; let __max_t = __ctx.max_threads().unwrap_or(1024) as isize; let __max_s = __ctx.max_shared_mem().unwrap_or(0) as isize; ",
+            "let __ctx = boring_gpu_ctx(); let __dev = __ctx.name().unwrap_or_else(|_| \"rocm\".into()); let __warp = __ctx.warp_size().unwrap_or(64) as isize; let __max_t = __ctx.max_threads().unwrap_or(1024) as isize; let __max_s = __ctx.max_shared_mem().unwrap_or(0) as isize; let __cu = __ctx.multiprocessor_count().unwrap_or(0) as isize; ",
             crate::transpiler::unified::SingleBackendCaps {
                 device: "__dev",
                 vendor: "\"amd\"",
@@ -797,6 +800,9 @@ impl HostEmitter {
                 cpu_threads: "0",
                 max_threads: "__max_t",
                 max_shared_mem: "__max_s",
+                compute_units: "__cu",
+                compute_capability_major: "0",
+                compute_capability_minor: "0",
                 has_f16: "true",
                 has_f64: "true",
                 has_i64: "true",

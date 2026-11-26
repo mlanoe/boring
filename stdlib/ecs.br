@@ -348,6 +348,82 @@ pub struct TextUiWriter as Resource:
     def TextRef text(Entity e, int index):
         TextRef(pointee = "")
 
+# ── 2D Software Framebuffer (pure Boring) ─────────────────────────────────────
+
+pub struct Framebuffer as Resource:
+    pub var int width = 800
+    pub var int height = 600
+    pub var mut [uint32] pixels = []
+
+    req uint32 packColor(Color c):
+        let r = ((c.r * 255.0).clamp(0.0, 255.0) as uint32)
+        let g = ((c.g * 255.0).clamp(0.0, 255.0) as uint32)
+        let b = ((c.b * 255.0).clamp(0.0, 255.0) as uint32)
+        let a = ((c.a * 255.0).clamp(0.0, 255.0) as uint32)
+        (a << 24) | (r << 16) | (g << 8) | b
+
+    def void ensureSize():
+        let needed = width * height
+        if pixels.count() != needed:
+            pixels = [0xFF000000 as uint32 for ..<needed]
+
+    def void clear(Color c):
+        self.ensureSize()
+        let packed = self.packColor(c)
+        var int i = 0
+        let total = width * height
+        while i < total:
+            pixels[i] = packed
+            i += 1
+
+    def void fillRect(float32 cx, float32 cy, float32 w, float32 h, Color c):
+        self.ensureSize()
+        let packed = self.packColor(c)
+        let sx = (width as float32) / 2.0 + cx
+        let sy = (height as float32) / 2.0 - cy
+        let x0 = ((sx - w / 2.0) as int).max(0)
+        let x1 = ((sx + w / 2.0) as int).min(width)
+        let y0 = ((sy - h / 2.0) as int).max(0)
+        let y1 = ((sy + h / 2.0) as int).min(height)
+        var int y = y0
+        while y < y1:
+            let row = y * width
+            var int x = x0
+            while x < x1:
+                pixels[row + x] = packed
+                x += 1
+            y += 1
+
+    def void fillCircle(float32 cx, float32 cy, float32 radius, Color c):
+        self.ensureSize()
+        let packed = self.packColor(c)
+        let sx = (width as float32) / 2.0 + cx
+        let sy = (height as float32) / 2.0 - cy
+        let x0 = ((sx - radius) as int).max(0)
+        let x1 = ((sx + radius + 1.0) as int).min(width)
+        let y0 = ((sy - radius) as int).max(0)
+        let y1 = ((sy + radius + 1.0) as int).min(height)
+        let r2 = radius * radius
+        var int y = y0
+        while y < y1:
+            let dy = (y as float32) + 0.5 - sy
+            let row = y * width
+            var int x = x0
+            while x < x1:
+                let dx = (x as float32) + 0.5 - sx
+                if dx * dx + dy * dy <= r2:
+                    pixels[row + x] = packed
+                x += 1
+            y += 1
+
+    req uint32 pixelAt(int x, int y):
+        if x < 0 or x >= width or y < 0 or y >= height:
+            return 0 as uint32
+        let idx = y * width + x
+        if idx >= pixels.count():
+            return 0 as uint32
+        pixels[idx]
+
 # ── ECS World ─────────────────────────────────────────────────────────────────
 
 pub struct World:

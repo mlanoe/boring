@@ -48,6 +48,9 @@ pub fn device_caps_fn(backend: Backend) -> &'static str {
         info.warp_size = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_WARP_SIZE).unwrap_or(32) as isize;
         info.max_threads = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK).unwrap_or(1024) as isize;
         info.max_shared_mem = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK).unwrap_or(0) as isize;
+        info.compute_units = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT).unwrap_or(0) as isize;
+        info.compute_capability_major = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR).unwrap_or(0) as isize;
+        info.compute_capability_minor = ctx.attribute(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR).unwrap_or(0) as isize;
         info.total_mem = cudarc::driver::result::mem_get_info().map(|(_, t)| t as isize).unwrap_or(0);
     }
     info
@@ -58,6 +61,7 @@ pub fn device_caps_fn(backend: Backend) -> &'static str {
         info.warp_size = ctx.warp_size().unwrap_or(64) as isize;
         info.max_threads = ctx.max_threads().unwrap_or(1024) as isize;
         info.max_shared_mem = ctx.max_shared_mem().unwrap_or(0) as isize;
+        info.compute_units = ctx.multiprocessor_count().unwrap_or(0) as isize;
     }
     info
 }"#,
@@ -91,12 +95,14 @@ pub fn device_caps_fn(backend: Backend) -> &'static str {
 }"#,
         Backend::Simd => r#"pub fn __boring_device_caps() -> crate::unified::BackendInfo {
     let lanes = __boring_simd_lanes() as isize;
+    let threads = std::thread::available_parallelism().map(|c| c.get() as isize).unwrap_or(1);
     crate::unified::BackendInfo {
         vendor: "cpu",
         warp_size: lanes,
         simd_lanes: lanes,
         simd_isa: __boring_simd_name(),
-        cpu_threads: std::thread::available_parallelism().map(|c| c.get() as isize).unwrap_or(1),
+        cpu_threads: threads,
+        compute_units: threads,
         has_f16: true,
         has_f64: true,
         has_i64: true,

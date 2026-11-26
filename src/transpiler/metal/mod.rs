@@ -116,7 +116,22 @@ fn transpile_metal_impl(program: &Program, stem: &str, version: &str, tensor_con
         false
     });
 
-    let (device_msl, device_errors) = device::emit_device_msl_with_errors(program);
+    let skipped_kernels: std::collections::HashSet<String> = if unified {
+        program.items.iter().filter_map(|item| match item {
+            Item::Kernel(k) if crate::transpiler::gpu_common::kernel_uses_f64_or_cpu_only(k) => Some(k.name.clone()),
+            _ => None,
+        }).collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let device_program_owned: Option<Program> = if skipped_kernels.is_empty() {
+        None
+    } else {
+        let mut dp = program.clone();
+        dp.items.retain(|i| !matches!(i, Item::Kernel(k) if skipped_kernels.contains(&k.name)));
+        Some(dp)
+    };
+    let (device_msl, device_errors) = device::emit_device_msl_with_errors(device_program_owned.as_ref().unwrap_or(program));
 
     // See this module's doc comment for the full splice architecture.
     let kernel_touching = crate::transpiler::kernel_touching_fn_names(program, &kernel_names_set);
@@ -209,8 +224,12 @@ fn transpile_metal_impl(program: &Program, stem: &str, version: &str, tensor_con
     let mut host_rs = host_rs;
     let mut routes = Vec::new();
     if unified {
-        let kernels: Vec<crate::ast::KernelDecl> = program.items.iter().filter_map(|item| if let Item::Kernel(k) = item { Some(k.clone()) } else { None }).collect();
-        let (adapters, covered) = unified_adapters(&kernels, &kernel_names);
+        let kernels: Vec<crate::ast::KernelDecl> = program.items.iter().filter_map(|item| match item {
+            Item::Kernel(k) if !skipped_kernels.contains(&k.name) => Some(k.clone()),
+            _ => None,
+        }).collect();
+        let device_names: Vec<String> = kernels.iter().map(|k| k.name.clone()).collect();
+        let (adapters, covered) = unified_adapters(&kernels, &device_names);
         host_rs.push_str(&adapters);
         routes = covered;
     }

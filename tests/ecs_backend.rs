@@ -286,3 +286,195 @@ fn breakout_boring_runs_headless_in_interpreter() {
         .expect("failed to run breakout.br in interpreter");
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
 }
+
+#[test]
+fn deterministic_multiframe_input_and_collision_simulation() {
+    let dir = std::env::temp_dir().join(format!("boring_ecs_sim_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sim.br");
+    std::fs::write(
+        &file,
+        r#"
+@component
+data Ball:
+    pass
+
+@component
+data Brick:
+    pass
+
+@component
+data Pos:
+    var float x = 0.0
+    var float y = 0.0
+
+@component
+data Vel:
+    var float dx = 0.0
+    var float dy = 0.0
+
+@resource
+data SimState:
+    var int frame = 0
+    var int score = 0
+    var int collisions = 0
+
+struct Hit as Event:
+    pass
+
+@game
+data SimGame:
+    string title = "Sim"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Ball(), Pos(x = 0.0, y = 0.0), Vel(dx = 0.0, dy = 0.0)))
+    commands.spawn((Brick(), Pos(x = 0.0, y = 4.0)))
+
+@schedule(Update)
+def drive_input(mut SimState sim):
+    sim.frame += 1
+    if sim.frame == 1:
+        input.press(KeyCode.Space)
+    if sim.frame == 2:
+        input.release(KeyCode.Space)
+
+@schedule(Update)
+@after(drive_input)
+def launch_and_move(SimState sim, mut Vel v, mut Pos p) where Ball:
+    let jp = input.justPressed(KeyCode.Space)
+    let held = input.pressed(KeyCode.Space)
+    if sim.frame == 1:
+        assert(jp)
+        assert(held)
+        v.dy = 100.0
+    if sim.frame == 2:
+        assert(!jp)
+        assert(!held)
+    p.x += v.dx * time.delta
+    p.y += v.dy * time.delta
+
+@schedule(Update)
+@after(launch_and_move)
+def collide(mut SimState sim):
+    mut ball_v = query single (mut Vel) where Ball
+    let ball_p = query single (Pos) where Ball
+    for entity, Pos bp where Brick:
+        if (ball_p.y - bp.y).abs() < 1.5:
+            commands.entity(entity).despawn()
+            commands.trigger(Hit())
+            sim.score += 1
+            ball_v.dy = -ball_v.dy
+
+pub def on_hit(On<Hit> ev, mut SimState sim):
+    sim.collisions += 1
+
+@schedule(PostUpdate)
+def report(SimState sim):
+    let v = query single (Vel) where Ball
+    let any_brick = query any where Brick
+    print("f={sim.frame} score={sim.score} hits={sim.collisions} vy={v.dy:.1} brick={any_brick}")
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "3")
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run deterministic sim");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        vec![
+            "f=1 score=0 hits=0 vy=100.0 brick=true",
+            "f=2 score=1 hits=1 vy=-100.0 brick=false",
+            "f=3 score=1 hits=1 vy=-100.0 brick=false",
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ecs_2d_render_draws_sprites_and_circles_to_framebuffer() {
+    let dir = std::env::temp_dir().join(format!("boring_ecs_render2d_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("render2d.br");
+    std::fs::write(
+        &file,
+        r#"
+@game
+data RenderTest:
+    int width = 100
+    int height = 100
+    Color clear_color = Color.srgb(0.0, 0.0, 0.0)
+
+@schedule(Startup)
+def setup():
+    commands.spawn((
+        Sprite.from_color(Color.srgb(1.0, 0.0, 0.0), Vec2.ONE),
+        Transform(translation = Vec3(x = 0.0, y = 0.0, z = 0.0), scale = Vec3(x = 20.0, y = 20.0, z = 1.0), _),
+    ))
+    commands.spawn((
+        Mesh2d(mesh = Handle<Mesh>(id = 1)),
+        Transform(translation = Vec3(x = 30.0, y = 0.0, z = 1.0), scale = Vec3(x = 10.0, y = 10.0, z = 1.0), _),
+    ))
+
+@schedule(Update)
+def check_fb(Framebuffer fb):
+    if fb.pixels.count() > 0:
+        let bg = fb.pixelAt(5, 5)
+        let rect_px = fb.pixelAt(50, 50)
+        let circle_px = fb.pixelAt(80, 50)
+        print("bg={bg} rect={rect_px} circle={circle_px}")
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "2")
+        .env("BORING_ECS_RENDER", "1")
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run render2d in interpreter");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let bg = 0xFF000000u32;
+    let red = 0xFFFF0000u32;
+    let circle_col = 0xFFFF8080u32;
+    assert_eq!(stdout.trim(), format!("bg={bg} rect={red} circle={circle_col}"));
+
+    let ppm_path = dir.join("render2d_ecs_screen.ppm");
+    assert!(ppm_path.is_file(), "expected PPM output at {}", ppm_path.display());
+
+    let build_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--emit-rust", "render2d.br"])
+        .output()
+        .expect("failed to emit rust for render2d");
+    assert!(build_out.status.success(), "stderr: {}", String::from_utf8_lossy(&build_out.stderr));
+    let rs = String::from_utf8_lossy(&build_out.stdout);
+    assert!(rs.contains("pub fn render_ecs_2d("), "expected render_ecs_2d in transpiled code");
+
+    // Verify `--window` emits `run_ecs_window` and adds `winit` + `softbuffer` to `Cargo.toml`.
+    let win_dir = dir.join("win_out");
+    let win_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--window", "--output-dir", win_dir.to_str().unwrap(), "render2d.br"])
+        .output()
+        .expect("failed to build windowed ecs");
+    assert!(win_out.status.success(), "stderr: {}", String::from_utf8_lossy(&win_out.stderr));
+    let win_rs = std::fs::read_to_string(win_dir.join("src/main.rs")).unwrap();
+    assert!(win_rs.contains("pub fn run_ecs_window("), "expected run_ecs_window");
+    assert!(win_rs.contains("run_ecs_window(&mut app);"), "expected main to call run_ecs_window");
+    let win_cargo = std::fs::read_to_string(win_dir.join("Cargo.toml")).unwrap();
+    assert!(win_cargo.contains("winit = \"0.28\""), "expected winit dep:\n{win_cargo}");
+    assert!(win_cargo.contains("softbuffer = \"0.3\""), "expected softbuffer dep:\n{win_cargo}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -305,7 +305,24 @@ impl Transpiler {
         self.line("}");
     }
 
-    pub(crate) fn emit_boring_game_main(&mut self, program: &Program, _game: &StructDecl, extra_stmts: &[&Item]) {
+    pub(crate) fn emit_boring_game_main(&mut self, program: &Program, game: &StructDecl, extra_stmts: &[&Item]) {
+        let mut fb_width: i64 = 800;
+        let mut fb_height: i64 = 600;
+        let mut title = game.name.clone();
+        let mut clear_color_expr = "Color::srgb(0.1, 0.1, 0.1)".to_string();
+        for f in &game.fields {
+            match f.name.as_str() {
+                "title" => if let Some(Expr { kind: ExprKind::Str(s), .. }) = &f.default { title = s.clone(); }
+                "width" => if let Some(Expr { kind: ExprKind::Int(w), .. }) = &f.default { fb_width = *w; }
+                "height" => if let Some(Expr { kind: ExprKind::Int(h), .. }) = &f.default { fb_height = *h; }
+                "clear_color" | "clearColor" | "background_color" | "backgroundColor" => {
+                    if let Some(def_e) = &f.default {
+                        clear_color_expr = self.emit_expr(def_e);
+                    }
+                }
+                _ => {}
+            }
+        }
         let mut all_items = Vec::new();
         collect_all_items(&program.items, &mut all_items);
         for prog in &self.imported_programs {
@@ -509,8 +526,9 @@ impl Transpiler {
         self.line("let mut app = App::new();");
         self.line("app.world.insertResource(Arc::<str>::from(\"Time\"), Arc::new(Time::new()) as Arc<dyn Resource>);");
         self.line("app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(ButtonInput::new()) as Arc<dyn Resource>);");
+        self.line(&format!("app.world.insertResource(Arc::<str>::from(\"Framebuffer\"), Arc::new(Framebuffer {{ width: {fb_width}, height: {fb_height}, pixels: vec![] }}) as Arc<dyn Resource>);"));
         for res in &resources {
-            if res == "Time" || res == "ButtonInput" {
+            if matches!(res.as_str(), "Time" | "ButtonInput" | "Framebuffer") {
                 continue;
             }
             self.line(&format!("app.world.insertResource(Arc::<str>::from(\"{res}\"), Arc::new({res}::default()) as Arc<dyn Resource>);"));
@@ -542,8 +560,45 @@ impl Transpiler {
             }
         };
 
+        self.line("pub fn render_ecs_2d(__world: &mut World, clear_color: &Color) {");
+        self.indent += 1;
+        self.line("let mut fb: Framebuffer = __world.getResource(Arc::<str>::from(\"Framebuffer\")).and_then(|r| r.boring_as_any().downcast_ref::<Framebuffer>().cloned()).unwrap_or_default();");
+        self.line("let __entities = __world.queryEntities(&vec![Arc::<str>::from(\"Transform\")], &vec![]);");
+        self.line("let mut __draw: Vec<(f32, f32, f32, f32, f32, Color, bool)> = Vec::new();");
+        self.line("for __e in __entities {");
+        self.indent += 1;
+        self.line("let Some(t) = __world.getComponent(&__e, Arc::<str>::from(\"Transform\")).and_then(|c| c.boring_as_any().downcast_ref::<Transform>().cloned()) else { continue; };");
+        self.line("if let Some(sp) = __world.getComponent(&__e, Arc::<str>::from(\"Sprite\")).and_then(|c| c.boring_as_any().downcast_ref::<Sprite>().cloned()) {");
+        self.indent += 1;
+        self.line("let (rw, rh) = match sp.custom_size { Some(sz) => (sz.x * t.scale.x, sz.y * t.scale.y), None => (t.scale.x, t.scale.y) };");
+        self.line("__draw.push((t.translation.z, t.translation.x, t.translation.y, rw, rh, sp.color, false));");
+        self.indent -= 1;
+        self.line("} else if __world.hasComponent(&__e, Arc::<str>::from(\"Mesh2d\")) {");
+        self.indent += 1;
+        self.line("__draw.push((t.translation.z, t.translation.x, t.translation.y, t.scale.x, t.scale.y, Color::srgb(1.0, 0.5, 0.5), true));");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("if !__draw.is_empty() {");
+        self.indent += 1;
+        self.line("fb.clear(clear_color);");
+        self.line("__draw.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));");
+        self.line("for (_, cx, cy, rw, rh, col, is_circle) in __draw {");
+        self.indent += 1;
+        self.line("if is_circle { fb.fillCircle((cx) as f32, (cy) as f32, (rw.abs() / 2.0) as f32, &col); } else { fb.fillRect((cx) as f32, (cy) as f32, (rw.abs()) as f32, (rh.abs()) as f32, &col); }");
+        self.indent -= 1;
+        self.line("}");
+        self.line("__world.insertResource(Arc::<str>::from(\"Framebuffer\"), Arc::new(fb) as Arc<dyn Resource>);");
+        self.indent -= 1;
+        self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.blank();
+
         self.line("pub fn run_ecs_app(app: &mut App) {");
         self.indent += 1;
+        self.line(&format!("let __clear_color = {clear_color_expr};"));
         for sys in &startup_systems {
             emit_sys_call(self, sys);
         }
@@ -559,10 +614,125 @@ impl Transpiler {
         for sys in &post_update_systems {
             emit_sys_call(self, sys);
         }
+        self.line("render_ecs_2d(&mut app.world, &__clear_color);");
+        self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
+        self.line("    if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput>().cloned() {");
+        self.line("        inp.clearFrame();");
+        self.line("        app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(inp) as Arc<dyn Resource>);");
+        self.line("    }");
+        self.line("}");
         self.line("app.world.advanceTick();");
         self.indent -= 1;
         self.line("}");
         self.indent -= 1;
         self.line("}");
+
+        if self.config.ecs_window {
+            self.blank();
+            self.line("pub fn run_ecs_window(app: &mut App) {");
+            self.indent += 1;
+            self.line("use winit::event::{ElementState, Event, KeyboardInput, VirtualKeyCode, WindowEvent};");
+            self.line("use winit::event_loop::{ControlFlow, EventLoop};");
+            self.line("use winit::platform::run_return::EventLoopExtRunReturn;");
+            self.line("use std::num::NonZeroU32;");
+            self.line(&format!("let __clear_color = {clear_color_expr};"));
+            for sys in &startup_systems {
+                emit_sys_call(self, sys);
+            }
+            self.line("let mut event_loop = EventLoop::new();");
+            self.line("let window = winit::window::WindowBuilder::new()");
+            self.line(&format!("    .with_title(\"{}\")", escape_str(&title)));
+            self.line(&format!("    .with_inner_size(winit::dpi::PhysicalSize::new({}u32, {}u32))", fb_width.max(1) as u32, fb_height.max(1) as u32));
+            self.line("    .build(&event_loop)");
+            self.line("    .expect(\"failed to create ECS window\");");
+            self.line("let context = unsafe { softbuffer::Context::new(&window) }.expect(\"softbuffer context\");");
+            self.line("let mut surface = unsafe { softbuffer::Surface::new(&context, &window) }.expect(\"softbuffer surface\");");
+            self.line("let mut last_frame = std::time::Instant::now();");
+            self.line("let map_key = |vk: VirtualKeyCode| -> Option<&'static str> {");
+            self.line("    match vk {");
+            self.line("        VirtualKeyCode::Left => Some(\"ArrowLeft\"),");
+            self.line("        VirtualKeyCode::Right => Some(\"ArrowRight\"),");
+            self.line("        VirtualKeyCode::Up => Some(\"ArrowUp\"),");
+            self.line("        VirtualKeyCode::Down => Some(\"ArrowDown\"),");
+            self.line("        VirtualKeyCode::Space => Some(\"Space\"),");
+            self.line("        VirtualKeyCode::Escape => Some(\"Escape\"),");
+            self.line("        VirtualKeyCode::Return => Some(\"Enter\"),");
+            self.line("        VirtualKeyCode::W => Some(\"KeyW\"),");
+            self.line("        VirtualKeyCode::A => Some(\"KeyA\"),");
+            self.line("        VirtualKeyCode::S => Some(\"KeyS\"),");
+            self.line("        VirtualKeyCode::D => Some(\"KeyD\"),");
+            self.line("        _ => None,");
+            self.line("    }");
+            self.line("};");
+            self.line("event_loop.run_return(|event, _, flow| {");
+            self.indent += 1;
+            self.line("*flow = ControlFlow::Poll;");
+            self.line("match event {");
+            self.indent += 1;
+            self.line("Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { *flow = ControlFlow::Exit; }");
+            self.line("Event::WindowEvent { event: WindowEvent::KeyboardInput { input: KeyboardInput { virtual_keycode: Some(vk), state, .. }, .. }, .. } => {");
+            self.indent += 1;
+            self.line("if let Some(kname) = map_key(vk) {");
+            self.line("    if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
+            self.line("        if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput>().cloned() {");
+            self.line("            match state { ElementState::Pressed => inp.press(Arc::<str>::from(kname)), ElementState::Released => inp.release(Arc::<str>::from(kname)) }");
+            self.line("            app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(inp) as Arc<dyn Resource>);");
+            self.line("        }");
+            self.line("    }");
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.line("Event::MainEventsCleared => { window.request_redraw(); }");
+            self.line("Event::RedrawRequested(_) => {");
+            self.indent += 1;
+            self.line("let now = std::time::Instant::now();");
+            self.line("let dt = now.duration_since(last_frame).as_secs_f64().min(0.1);");
+            self.line("last_frame = now;");
+            self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"Time\")) {");
+            self.line("    if let Some(mut tm) = res.boring_as_any().downcast_ref::<Time>().cloned() {");
+            self.line("        tm.advanceBy(dt);");
+            self.line("        app.world.insertResource(Arc::<str>::from(\"Time\"), Arc::new(tm) as Arc<dyn Resource>);");
+            self.line("    }");
+            self.line("}");
+            for sys in &fixed_update_systems {
+                emit_sys_call(self, sys);
+            }
+            for sys in &update_systems {
+                emit_sys_call(self, sys);
+            }
+            for sys in &post_update_systems {
+                emit_sys_call(self, sys);
+            }
+            self.line("render_ecs_2d(&mut app.world, &__clear_color);");
+            self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"Framebuffer\")) {");
+            self.line("    if let Some(fb) = res.boring_as_any().downcast_ref::<Framebuffer>() {");
+            self.line("        let w = fb.width.max(1) as u32; let h = fb.height.max(1) as u32;");
+            self.line("        if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {");
+            self.line("            let _ = surface.resize(nw, nh);");
+            self.line("            if let Ok(mut buf) = surface.buffer_mut() {");
+            self.line("                let n = buf.len().min(fb.pixels.len());");
+            self.line("                buf[..n].copy_from_slice(&fb.pixels[..n]);");
+            self.line("                let _ = buf.present();");
+            self.line("            }");
+            self.line("        }");
+            self.line("    }");
+            self.line("}");
+            self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
+            self.line("    if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput>().cloned() {");
+            self.line("        inp.clearFrame();");
+            self.line("        app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(inp) as Arc<dyn Resource>);");
+            self.line("    }");
+            self.line("}");
+            self.line("app.world.advanceTick();");
+            self.indent -= 1;
+            self.line("}");
+            self.line("_ => {}");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("});");
+            self.indent -= 1;
+            self.line("}");
+        }
     }
 }

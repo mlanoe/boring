@@ -116,7 +116,24 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
         false
     });
 
-    let (device_wgsl, device_wgsl_emulated, device_errors) = device::emit_device_wgsl(program, &effective_kernels, &kernel_consts);
+    let (device_kernels, device_program): (Vec<_>, Option<Program>) = if unified {
+        let skipped: std::collections::HashSet<String> = effective_kernels.iter()
+            .filter(|k| crate::transpiler::gpu_common::kernel_uses_f64_or_cpu_only(k))
+            .map(|k| k.name.clone())
+            .collect();
+        if skipped.is_empty() {
+            (effective_kernels.clone(), None)
+        } else {
+            let dk = effective_kernels.iter().filter(|k| !skipped.contains(&k.name)).cloned().collect();
+            let mut dp = program.clone();
+            dp.items.retain(|i| !matches!(i, Item::Kernel(k) if skipped.contains(&k.name)));
+            (dk, Some(dp))
+        }
+    } else {
+        (effective_kernels.clone(), None)
+    };
+    let device_prog_ref = device_program.as_ref().unwrap_or(program);
+    let (device_wgsl, device_wgsl_emulated, device_errors) = device::emit_device_wgsl(device_prog_ref, &device_kernels, &kernel_consts);
 
     // Non-kernel code (regular fn/struct/enum/dict logic, including the user's own
     // `def main()`, if any) is transpiled by the SAME general pipeline the std/Rust
@@ -170,7 +187,8 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
     host_rs.push_str(&fixed_pod_impls(&host_rs));
     let mut routes = Vec::new();
     if unified {
-        let (adapters, covered) = unified_adapters(&effective_kernels, &kernel_names, &device::collect_block_sizes(program), device_wgsl_emulated.is_some(), requires_f16);
+        let device_names: Vec<String> = device_kernels.iter().map(|k| k.name.clone()).collect();
+        let (adapters, covered) = unified_adapters(&device_kernels, &device_names, &device::collect_block_sizes(device_prog_ref), device_wgsl_emulated.is_some(), requires_f16);
         host_rs.push_str(&adapters);
         routes = covered;
     }

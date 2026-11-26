@@ -88,6 +88,22 @@ among them (`b.name` is `cpu`, `wgpu`, `metal`, `cuda` or `rocm`; `b.kind` is `g
 installed: with `BORING_BACKEND=wgpu,simd` that is those two. A single-target build lists its own
 target and `boring run` lists the CPU, both with score 0 and load 0.
 
+Each `Backend` entry also exposes hardware capabilities so code can pick precision, block sizes, or CPU/GPU paths:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name`, `kind`, `class` | `string` | Backend name (`cpu`/`wgpu`/`metal`/`cuda`/`rocm`), kind (`gpu`/`cpu`), memory class (`discrete`/`integrated`/`gpu`/`cpu`) |
+| `score`, `load` | `float`, `int` | Start-up benchmark score (or prior) and concurrent lease count |
+| `device`, `vendor` | `string` | Hardware device name (`"cpu"` on CPU, or `--gpu` profile name) and vendor (`nvidia`, `amd`, `apple`, `intel`, `cpu`, `unknown`) |
+| `totalMem` | `int` | Total device memory in bytes (`0` when unknown, e.g. `wgpu` or CPU) |
+| `warpSize` | `int` | Warp / wavefront / SIMD-group / subgroup width (`simdLanes` on CPU, `0` if unavailable) |
+| `maxThreads`, `maxSharedMem` | `int` | Maximum threads per block/workgroup and shared memory per block in bytes (`0` on CPU) |
+| `computeUnits` | `int` | GPU multiprocessors / compute units, or CPU hardware threads (`0` when unknown) |
+| `computeCapabilityMajor`, `computeCapabilityMinor` | `int` | CUDA compute capability version (`0` on non-CUDA targets, or from `--gpu` profile) |
+| `simdLanes`, `simdIsa`, `cpuThreads` | `int`, `string`, `int` | CPU `f32` SIMD lane count, ISA (`avx512`, `avx2`, `sse2`, `neon`, `scalar`, `interpreter`), and hardware thread count (`0`/`""` on GPU) |
+| `hasF16`, `hasF64`, `hasI64` | `bool` | Whether native `float16`, `float64`, and scalar `int64`/`uint64` are supported on this backend |
+| `hasSubgroups`, `hasUnifiedMemory` | `bool` | Whether native warp/subgroup ops and zero-copy unified host/device memory are available |
+
 ## How a build runs
 
 The program runs **once, on the CPU host** (the simd backend, always part of a multi-target
