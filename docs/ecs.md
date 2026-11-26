@@ -338,3 +338,68 @@ When `@game` is present and no explicit `def main()` exists:
 * **`Camera2D` / `Camera2d`**: Standard 2D camera component.
 * **`Sprite`**: Standard 2D sprite rendering component.
 * **`Transform`**: Direct coordinate access (`.x`, `.y`, `.z` both for reading and reassignment `.x = ...`) automatically translated to `.translation.x`, `.translation.y`, `.translation.z` while preserving Bevy's `f32` typing.
+
+---
+
+## 12. ECS Backends: `bevy` vs `boring` (Pure-Boring ECS & Interpreter Support)
+
+Boring supports two interchangeable ECS backends:
+
+| Backend | Target | When to use |
+|---|---|---|
+| `bevy` (default in `boring build`) | `bevy_ecs` / `bevy` crate | Full Bevy runtime (3D, audio, Bevy plugins, GPU rendering) |
+| `boring` (default in `boring run`) | Pure-Boring `boring.ecs` (`stdlib/ecs.br`) | Interpreter execution (`boring run`), headless simulation/testing, or standalone 2D software-rendered builds (`--window`) without Bevy |
+
+### 12.1 Selecting a Backend
+
+You can choose the backend per-project in `boring.toml` or per-command via `--ecs`:
+
+```toml
+[project]
+name = "my_game"
+version = "0.1.0"
+main = "main.br"
+ecs = "boring" # or "bevy" (default)
+```
+
+```bash
+# Run in the interpreter using the pure-Boring ECS
+boring run --ecs boring main.br
+
+# Compile to Rust using the pure-Boring ECS (headless)
+boring build --ecs boring --compile main.br
+
+# Compile to Rust with an interactive 2D window (winit + softbuffer)
+boring build --ecs boring --window --compile main.br
+```
+
+Passing `--ecs bevy` to `boring run` on an ECS program exits with an error directing you to `boring build` or `--ecs boring`.
+
+### 12.2 Direct `boring.ecs` Module Usage
+
+You can also import the pure-Boring ECS engine directly without `@game` or `@component` decorators:
+
+```boring
+use boring.ecs.*
+
+struct Position as Component:
+    var float32 x = 0.0
+    var float32 y = 0.0
+
+def void main() throws:
+    mut world = World()
+    let e = world.spawnEmpty()
+    let p'shared = Position(x = 3.0, y = 4.0)
+    world.insertComponent(e, "Position", p)
+    let matches = world.queryEntities(["Position"], [])
+    print("entities={matches.count()}")
+```
+
+### 12.3 2D Software `Framebuffer` & Simulation Env Vars
+
+When running a `@game` with `--ecs boring`:
+
+* **`Framebuffer` resource**: Automatically populated after `PostUpdate` with `Sprite`, `Mesh2d`, and `Text` (5×7 bitmap font) entities, sorted by `Transform.translation.z`. Also exposes `drawText(x, y, text, color, scale)`, `fillRect(...)`, `fillCircle(...)`, and `pixelAt(x, y)`.
+* **`BORING_ECS_FRAMES=<N>`**: Number of update frames to run in headless mode (defaults to `1`).
+* **`BORING_ECS_RENDER=1`**: In `boring run`, exports the rendered `Framebuffer` to `<stem>_ecs_screen.ppm`.
+

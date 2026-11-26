@@ -424,6 +424,11 @@ def setup():
         Mesh2d(mesh = Handle<Mesh>(id = 1)),
         Transform(translation = Vec3(x = 30.0, y = 0.0, z = 1.0), scale = Vec3(x = 10.0, y = 10.0, z = 1.0), _),
     ))
+    commands.spawn((
+        Text.new("I"),
+        TextColor(color = Color.srgb(0.0, 1.0, 0.0)),
+        Node(position_type = PositionType.Absolute, top = Val.Px(10.0), left = Val.Px(10.0)),
+    ))
 
 @schedule(Update)
 def check_fb(Framebuffer fb):
@@ -431,7 +436,8 @@ def check_fb(Framebuffer fb):
         let bg = fb.pixelAt(5, 5)
         let rect_px = fb.pixelAt(50, 50)
         let circle_px = fb.pixelAt(80, 50)
-        print("bg={bg} rect={rect_px} circle={circle_px}")
+        let text_px = fb.pixelAt(14, 10)
+        print("bg={bg} rect={rect_px} circle={circle_px} text={text_px}")
 "#,
     )
     .unwrap();
@@ -447,7 +453,8 @@ def check_fb(Framebuffer fb):
     let bg = 0xFF000000u32;
     let red = 0xFFFF0000u32;
     let circle_col = 0xFFFF8080u32;
-    assert_eq!(stdout.trim(), format!("bg={bg} rect={red} circle={circle_col}"));
+    let green = 0xFF00FF00u32;
+    assert_eq!(stdout.trim(), format!("bg={bg} rect={red} circle={circle_col} text={green}"));
 
     let ppm_path = dir.join("render2d_ecs_screen.ppm");
     assert!(ppm_path.is_file(), "expected PPM output at {}", ppm_path.display());

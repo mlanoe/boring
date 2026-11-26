@@ -738,7 +738,9 @@ impl Interpreter {
 
     fn render_ecs_2d_frame(&mut self, program: &Program) {
         let has_renderables = self.ecs.alive.iter().enumerate().any(|(i, &a)| {
-            a && (self.ecs.components[i].contains_key("Sprite") || self.ecs.components[i].contains_key("Mesh2d"))
+            a && (self.ecs.components[i].contains_key("Sprite")
+                || self.ecs.components[i].contains_key("Mesh2d")
+                || self.ecs.components[i].contains_key("Text"))
         });
         let dump_ppm = std::env::var_os("BORING_ECS_RENDER").is_some();
         if !has_renderables && !dump_ppm {
@@ -831,6 +833,28 @@ impl Interpreter {
                     }
                 }
             }
+        }
+
+        // Draw Text entities (HUD / Score)
+        for idx in 0..self.ecs.alive.len() {
+            if !self.ecs.alive[idx] { continue; }
+            let Some(text_val) = self.ecs.components[idx].get("Text") else { continue; };
+            let text_str = if let Value::Object(o) = text_val {
+                o.borrow().fields.iter().find(|(k, _)| k == "value").and_then(|(_, v)| match v {
+                    Value::Str(s) => Some(s.to_string()),
+                    _ => None,
+                }).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            if text_str.is_empty() { continue; }
+            let col = self.ecs.components[idx].get("TextColor").and_then(|tc| {
+                if let Value::Object(o) = tc {
+                    o.borrow().fields.iter().find(|(k, _)| k == "color").map(|(_, v)| pack_color_value(v))
+                } else { None }
+            }).unwrap_or(0xFFFFFFFF);
+            let (tx, ty) = extract_node_pos(self.ecs.components[idx].get("Node"));
+            draw_text_5x7_buf(&mut buf, w, h, tx, ty, &text_str, col, 2);
         }
 
         if dump_ppm {
@@ -1289,6 +1313,97 @@ fn extract_sprite(v: &Value) -> (u32, Option<(f32, f32)>) {
         return (col, sz);
     }
     (0xFFFFFFFF, None)
+}
+
+fn extract_node_pos(node: Option<&Value>) -> (isize, isize) {
+    let Some(Value::Object(o)) = node else { return (12, 12); };
+    let inner = o.borrow();
+    let val_px = |name: &str, def: isize| -> isize {
+        match inner.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v) {
+            Some(Value::EnumVariant { variant, fields, .. }) if variant == "Px" => {
+                fields.first().map(|v| extract_f32(v) as isize).unwrap_or(def)
+            }
+            _ => def,
+        }
+    };
+    (val_px("left", 12), val_px("top", 12))
+}
+
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        '0' => [14, 17, 19, 21, 25, 17, 14],
+        '1' => [4, 12, 4, 4, 4, 4, 14],
+        '2' => [14, 17, 1, 2, 4, 8, 31],
+        '3' => [31, 2, 4, 2, 1, 17, 14],
+        '4' => [2, 6, 10, 18, 31, 2, 2],
+        '5' => [31, 16, 30, 1, 1, 17, 14],
+        '6' => [6, 8, 16, 30, 17, 17, 14],
+        '7' => [31, 1, 2, 4, 8, 8, 8],
+        '8' => [14, 17, 17, 14, 17, 17, 14],
+        '9' => [14, 17, 17, 15, 1, 2, 12],
+        'A' => [14, 17, 17, 31, 17, 17, 17],
+        'B' => [30, 17, 17, 30, 17, 17, 30],
+        'C' => [14, 17, 16, 16, 16, 17, 14],
+        'D' => [28, 18, 17, 17, 17, 18, 28],
+        'E' => [31, 16, 16, 30, 16, 16, 31],
+        'F' => [31, 16, 16, 30, 16, 16, 16],
+        'G' => [14, 17, 16, 23, 17, 17, 15],
+        'H' => [17, 17, 17, 31, 17, 17, 17],
+        'I' => [14, 4, 4, 4, 4, 4, 14],
+        'J' => [7, 2, 2, 2, 2, 18, 12],
+        'K' => [17, 18, 20, 24, 20, 18, 17],
+        'L' => [16, 16, 16, 16, 16, 16, 31],
+        'M' => [17, 27, 21, 21, 17, 17, 17],
+        'N' => [17, 25, 21, 19, 17, 17, 17],
+        'O' => [14, 17, 17, 17, 17, 17, 14],
+        'P' => [30, 17, 17, 30, 16, 16, 16],
+        'Q' => [14, 17, 17, 17, 21, 18, 13],
+        'R' => [30, 17, 17, 30, 20, 18, 17],
+        'S' => [15, 16, 16, 14, 1, 1, 30],
+        'T' => [31, 4, 4, 4, 4, 4, 4],
+        'U' => [17, 17, 17, 17, 17, 17, 14],
+        'V' => [17, 17, 17, 17, 17, 10, 4],
+        'W' => [17, 17, 17, 21, 21, 27, 17],
+        'X' => [17, 17, 10, 4, 10, 17, 17],
+        'Y' => [17, 17, 10, 4, 4, 4, 4],
+        'Z' => [31, 1, 2, 4, 8, 16, 31],
+        ':' => [0, 4, 4, 0, 4, 4, 0],
+        '.' => [0, 0, 0, 0, 0, 4, 4],
+        '-' => [0, 0, 0, 14, 0, 0, 0],
+        '!' => [4, 4, 4, 4, 4, 0, 4],
+        '+' => [0, 4, 4, 31, 4, 4, 0],
+        '=' => [0, 0, 31, 0, 31, 0, 0],
+        '(' => [2, 4, 8, 8, 8, 4, 2],
+        ')' => [8, 4, 2, 2, 2, 4, 8],
+        '/' => [1, 2, 2, 4, 8, 8, 16],
+        _ => [0; 7],
+    }
+}
+
+fn draw_text_5x7_buf(buf: &mut [u32], w: usize, h: usize, x: isize, y: isize, text: &str, color: u32, scale: isize) {
+    let s = scale.max(1);
+    let mut cx = x;
+    for ch in text.chars() {
+        let rows = glyph_5x7(ch);
+        for (ry, bits) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (bits & (1 << (4 - rx))) != 0 {
+                    for sy in 0..s {
+                        let py = y + (ry as isize) * s + sy;
+                        if py >= 0 && (py as usize) < h {
+                            for sx in 0..s {
+                                let px = cx + (rx as isize) * s + sx;
+                                if px >= 0 && (px as usize) < w {
+                                    buf[(py as usize) * w + (px as usize)] = color;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cx += 6 * s;
+    }
 }
 
 fn sort_systems_topologically(systems: Vec<(Option<String>, FnDecl)>) -> Vec<(Option<String>, FnDecl)> {
