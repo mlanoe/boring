@@ -1359,7 +1359,7 @@ impl Transpiler {
             ));
             ("1".to_string(), "1".to_string(), "1".to_string())
         };
-        if self.config.is_simd_target {
+        if self.config.is_simd_target || self.config.wgpu_dynamic_block {
             let (bx, by, bz) = if let Some(b) = args.iter().find(|a| a.label.as_deref() == Some("block")) {
                 match &b.value.kind {
                     ExprKind::Tuple(es) => {
@@ -1383,7 +1383,8 @@ impl Transpiler {
             } else {
                 String::new()
             };
-            Some(format!("{hint}{var_name}.dispatch(({gx}) as u32, ({gy}) as u32, ({gz}) as u32, ({bx}) as u32, ({by}) as u32, ({bz}) as u32)?;"))
+            let method = if self.config.is_simd_target { "dispatch" } else { "dispatch_block" };
+            Some(format!("{hint}{var_name}.{method}(({gx}) as u32, ({gy}) as u32, ({gz}) as u32, ({bx}) as u32, ({by}) as u32, ({bz}) as u32)?;"))
         } else {
             Some(format!("{var_name}.dispatch(({gx}) as u32, ({gy}) as u32, ({gz}) as u32)?;"))
         }

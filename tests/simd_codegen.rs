@@ -8298,3 +8298,29 @@ print "{k.out[0]} {k.out[1]} {k.out[2]} {k.out[3]}"
     assert!(ok, "{stderr}");
     assert_eq!(stdout, "2.5 4.5 1.5 3");
 }
+
+#[test]
+fn warp_shuffle_supports_values_over_8_bytes() {
+    let (stdout, stderr, ok) = build_and_run_simd(
+        "warp_shuffle_16b",
+        r#"
+mut [int128]'kernel'unified out = [0 as int128 for ..<4]
+kernel Shuf128:
+    mut [int128]'unified out
+    init([int128]'unified o):
+        out = o
+    def ():
+        let i = .thread.x
+        let int128 v = (i as int128) * 1000000000000000000 + 7
+        let int128 s = .warp.shuffle_down(v, 1)
+        out[i] = s
+mut k = Shuf128(out)
+kernel:
+    k(block = 4)
+print "{k.out[0]} {k.out[1]} {k.out[2]}"
+"#,
+        None,
+    );
+    assert!(ok, "{stderr}");
+    assert_eq!(stdout, "1000000000000000007 2000000000000000007 3000000000000000007");
+}

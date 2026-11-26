@@ -3522,3 +3522,121 @@ fn scan_call_block_size(
         _ => {}
     }
 }
+
+/// True when any `kernel:` launch in `program` uses a non-constant `block = ...`
+/// expression or launches the same kernel with multiple different block sizes.
+pub(super) fn has_dynamic_block_sizes(program: &Program) -> bool {
+    let mut const_ints = std::collections::HashMap::new();
+    for item in &program.items {
+        if let Item::Let(s) = item {
+            if !s.binding.is_mutable() {
+                if let Some(val) = &s.value {
+                    if let ExprKind::Int(n) = &val.kind {
+                        const_ints.insert(s.name.clone(), *n);
+                    }
+                }
+            }
+        }
+    }
+    let mut var_to_type = std::collections::HashMap::new();
+    let mut seen: std::collections::HashMap<String, (u32, u32, u32)> = std::collections::HashMap::new();
+    let mut dynamic = false;
+
+    fn walk_stmt(
+        s: &Stmt,
+        var_to_type: &mut std::collections::HashMap<String, String>,
+        local_ints: &mut std::collections::HashMap<String, i64>,
+        seen: &mut std::collections::HashMap<String, (u32, u32, u32)>,
+        dynamic: &mut bool,
+    ) {
+        if *dynamic { return; }
+        match s {
+            Stmt::Let(ls) => {
+                resolve_let_kernel_type(ls, var_to_type);
+                if !ls.binding.is_mutable() {
+                    if let Some(val) = &ls.value {
+                        if let ExprKind::Int(n) = &val.kind {
+                            local_ints.insert(ls.name.clone(), *n);
+                        }
+                    }
+                }
+            }
+            Stmt::Loop(ls) => for inner in &ls.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::While(ws) => for inner in &ws.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::WhileLet(ws) => for inner in &ws.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::DoWhile(ds) => for inner in &ds.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::For(fs) => for inner in &fs.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::Guard(gs) => for inner in &gs.else_body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::Try(ts) => {
+                for inner in &ts.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); }
+                for c in &ts.catch_clauses { for inner in &c.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); } }
+            }
+            Stmt::Defer(body) => for inner in body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::If(is) => {
+                for (_, body) in &is.branches { for inner in body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); } }
+                if let Some(body) = &is.else_body { for inner in body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); } }
+            }
+            Stmt::IfLet(is) => {
+                for inner in &is.then_body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); }
+                for b in &is.elif_branches { for inner in &b.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); } }
+                if let Some(body) = &is.else_body { for inner in body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); } }
+            }
+            Stmt::Match(ms) => for arm in &ms.arms {
+                if let MatchBody::Block(body) = &arm.body { for inner in body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); } }
+            },
+            Stmt::KernelBlock(kb) => for inner in &kb.body { walk_stmt(inner, var_to_type, local_ints, seen, dynamic); },
+            Stmt::Expr(e) => {
+                if let ExprKind::Call(callee, args) = &e.kind {
+                    if let ExprKind::Var(kname) = &callee.kind {
+                        if let Some(ba) = args.iter().find(|a| a.label.as_deref() == Some("block")) {
+                            let eval = |ex: &Expr| -> Option<u32> {
+                                match &ex.kind {
+                                    ExprKind::Int(n) => Some(*n as u32),
+                                    ExprKind::Var(name) => local_ints.get(name.as_str()).map(|n| *n as u32),
+                                    _ => None,
+                                }
+                            };
+                            let resolved = match &ba.value.kind {
+                                ExprKind::Tuple(elems) => {
+                                    let x = elems.first().and_then(&eval);
+                                    let y = if elems.len() > 1 { eval(&elems[1]) } else { Some(1) };
+                                    let z = if elems.len() > 2 { eval(&elems[2]) } else { Some(1) };
+                                    x.zip(y).zip(z).map(|((a, b), c)| (a, b, c))
+                                }
+                                _ => eval(&ba.value).map(|x| (x, 1, 1)),
+                            };
+                            match resolved {
+                                None => { *dynamic = true; }
+                                Some(dims) => {
+                                    let key = var_to_type.get(kname).cloned().unwrap_or_else(|| kname.clone());
+                                    if let Some(prev) = seen.insert(key, dims) {
+                                        if prev != dims { *dynamic = true; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for item in &program.items {
+        match item {
+            Item::Let(s) => resolve_let_kernel_type(s, &mut var_to_type),
+            Item::Stmt(s) => walk_stmt(s, &mut var_to_type, &mut const_ints.clone(), &mut seen, &mut dynamic),
+            Item::Fn(f) => {
+                let mut locals = const_ints.clone();
+                for s in &f.body { walk_stmt(s, &mut var_to_type, &mut locals, &mut seen, &mut dynamic); }
+            }
+            Item::Struct(s) => for m in &s.methods {
+                let mut locals = const_ints.clone();
+                for st in &m.body { walk_stmt(st, &mut var_to_type, &mut locals, &mut seen, &mut dynamic); }
+            },
+            _ => {}
+        }
+        if dynamic { break; }
+    }
+    dynamic
+}

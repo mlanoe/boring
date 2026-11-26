@@ -7299,7 +7299,7 @@ mod __coop {
         st: Vec<St>,
         cur: usize,
         body: Body,
-        scratch: Vec<u64>,
+        scratch: Vec<Vec<u8>>,
         shuffles: Vec<u32>,
         panic: Option<Payload>,
         be: Backend,
@@ -7317,7 +7317,7 @@ mod __coop {
         let body: Body = unsafe { std::mem::transmute::<&mut dyn FnMut(usize), Body>(body) };
         let mut s = Sched {
             n, warp: warp.max(1), st: vec![St::Ready; n], cur: 0, body,
-            scratch: vec![0; 2 * n], shuffles: vec![0; n], panic: None, be: Backend::new(n),
+            scratch: vec![Vec::new(); 2 * n], shuffles: vec![0; n], panic: None, be: Backend::new(n),
         };
         let prev = CUR.with(|c| c.replace(&mut s));
         let panic = Backend::drive(&mut s);
@@ -7366,14 +7366,16 @@ mod __coop {
         unsafe { Backend::suspend(s); }
     }
     pub fn shuffle<T: Copy>(kind: u8, v: T, arg: i32) -> T {
-        assert!(std::mem::size_of::<T>() <= 8, "SIMD warp shuffle supports values of at most 8 bytes");
+        let sz = std::mem::size_of::<T>();
         let tid = sched().cur;
-        let mut bits = 0u64;
-        unsafe { std::ptr::copy_nonoverlapping(&v as *const T as *const u8, &mut bits as *mut u64 as *mut u8, std::mem::size_of::<T>()); }
         // Two scratch banks alternate per shuffle: a lane reaches the next shuffle's barrier only
         // after its reads of this one, so a single barrier per shuffle is enough.
         let (bank, n) = { let s = sched(); let bank = (s.shuffles[tid] & 1) as usize; s.shuffles[tid] += 1; (bank, s.n) };
-        sched().scratch[bank * n + tid] = bits;
+        {
+            let slot = &mut sched().scratch[bank * n + tid];
+            if slot.len() < sz { slot.resize(sz, 0); }
+            unsafe { std::ptr::copy_nonoverlapping(&v as *const T as *const u8, slot.as_mut_ptr(), sz); }
+        }
         warp_sync();
         let s = sched();
         let base = tid - tid % s.warp;
@@ -7382,9 +7384,8 @@ mod __coop {
         let out = if target >= 0 && (target as usize) < s.warp && base + (target as usize) < s.n
             && s.shuffles[base + target as usize] >= s.shuffles[tid]
         {
-            let bits = s.scratch[bank * n + base + target as usize];
             let mut out = v;
-            unsafe { std::ptr::copy_nonoverlapping(&bits as *const u64 as *const u8, &mut out as *mut T as *mut u8, std::mem::size_of::<T>()); }
+            unsafe { std::ptr::copy_nonoverlapping(s.scratch[bank * n + base + target as usize].as_ptr(), &mut out as *mut T as *mut u8, sz); }
             out
         } else { v };
         out

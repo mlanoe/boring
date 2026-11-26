@@ -6142,3 +6142,30 @@ def main():
     assert!(toml.contains("tokio = "), "expected tokio dep in Cargo.toml;\ngot:\n{toml}");
 }
 
+#[test]
+fn dynamic_block_size_uses_override_and_dispatch_block_on_single_target_wgpu() {
+    let src = r#"
+mut [float32]'kernel'unified data = [0.0 as float32, 0.0, 0.0, 0.0]
+kernel Bump:
+    mut [float32]'unified buf
+    init([float32]'unified d):
+        buf = d
+    def ():
+        buf[.thread.x] = buf[.thread.x] + 1.0
+
+mut k = Bump(data)
+var bs = 2
+kernel:
+    k(block = bs, grid = 1)
+bs = 4
+kernel:
+    k(block = bs, grid = 1)
+print "{k.buf[0]} {k.buf[3]}"
+"#;
+    assert_wgpu_matches_interpreter("dyn_block_single", src);
+    let wgsl = fs::read_to_string(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wgpu_codegen/dyn_block_single/test_wgpu/shaders/main.wgsl")).unwrap();
+    let rs = fs::read_to_string(PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wgpu_codegen/dyn_block_single/test_wgpu/src/main.rs")).unwrap();
+    assert!(wgsl.contains("override bp_bx_bump: u32 = "), "{wgsl}");
+    assert!(rs.contains("k.dispatch_block("), "{rs}");
+}
+

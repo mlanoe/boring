@@ -133,7 +133,8 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
         (effective_kernels.clone(), None)
     };
     let device_prog_ref = device_program.as_ref().unwrap_or(program);
-    let (device_wgsl, device_wgsl_emulated, device_errors) = device::emit_device_wgsl_with_override(device_prog_ref, &device_kernels, &kernel_consts, unified);
+    let use_override = unified || device::has_dynamic_block_sizes(device_prog_ref);
+    let (device_wgsl, device_wgsl_emulated, device_errors) = device::emit_device_wgsl_with_override(device_prog_ref, &device_kernels, &kernel_consts, use_override);
 
     // Non-kernel code (regular fn/struct/enum/dict logic, including the user's own
     // `def main()`, if any) is transpiled by the SAME general pipeline the std/Rust
@@ -150,6 +151,7 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
         gpu_kernels: effective_kernels.clone(),
         gpu_kernel_generic_names: gpu_kernel_generic_names.clone(),
         is_gpu_target: true,
+        wgpu_dynamic_block: !unified && use_override && device_wgsl_emulated.is_none(),
         // A `Screen`-using program's top-level kernel/Screen construction, dispatch, and
         // the render loop itself are entirely owned by `host::emit_screen_main` (kernel
         // instances become `__App` struct fields; see that function) -- the general pass
@@ -175,7 +177,7 @@ fn transpile_wgpu_impl(program: &Program, stem: &str, version: &str, tensor_conf
     let needs_async_runtime = general_out.needs_async_runtime;
 
     let requires_f16 = device_wgsl.contains("enable f16;");
-    let (host_rs, host_errors) = host::emit_host_rs(program, &kernel_names, &effective_kernels, &general_out.code, has_boring_main, boring_main_throws, device_wgsl_emulated.is_some(), requires_f16, needs_async_runtime, threading, unified, &general_out.screen_setup_fields);
+    let (host_rs, host_errors) = host::emit_host_rs(program, &kernel_names, &effective_kernels, &general_out.code, has_boring_main, boring_main_throws, device_wgsl_emulated.is_some(), requires_f16, needs_async_runtime, threading, use_override, &general_out.screen_setup_fields);
     let mut host_rs = crate::transpiler::emit_kernel::strip_fixed_casts(&host_rs);
     // Fixed-point newtypes the host code uses (docs/fixed-point-types.md): the general pass's
     // spliced code carries its own prelude when it uses any format, only add what is missing.
