@@ -1828,6 +1828,14 @@ struct Transpiler {
     pub(crate) unresolved_call_args: std::collections::HashMap<String, String>,
     /// Variable → note for `--show-qualifiers`, filled by the last `infer_qualifiers` pass.
     pub(crate) cpu_decision_notes: std::collections::HashMap<String, String>,
+    /// (line, message) pairs already reported by the default `with`-block/unresolved-call
+    /// warning (see `infer_qualifiers`'s "Default warning for the one subset..." section).
+    /// `infer_qualifiers` runs the same function body through this pass repeatedly from
+    /// `pre_infer_fn_qualifiers`'s speculative fixed-point rounds — without this guard the same
+    /// warning would print once per round. Never cleared: scoped to one `Transpiler` instance's
+    /// whole run (one per codegen target), so it dedupes without needing to know which round is
+    /// "final".
+    pub(crate) with_block_unresolved_call_warned: std::collections::HashSet<(usize, String)>,
     /// Variable → why `infer_qualifiers` chose its qualifier, for `--show-qualifiers`.
     pub(crate) cpu_decision_reasons: std::collections::HashMap<String, String>,
     /// Struct field names (bare, unqualified within `infer_struct_field_qualifiers`'s scope)
@@ -2331,6 +2339,7 @@ impl Transpiler {
             task_method_call_vars: std::collections::HashSet::new(),
             unresolved_call_args: std::collections::HashMap::new(),
             cpu_decision_notes: std::collections::HashMap::new(),
+            with_block_unresolved_call_warned: std::collections::HashSet::new(),
             cpu_decision_reasons: std::collections::HashMap::new(),
             task_method_call_fields: std::collections::HashSet::new(),
             lazy_vars: std::collections::HashSet::new(),

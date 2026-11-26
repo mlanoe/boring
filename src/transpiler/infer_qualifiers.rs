@@ -7,10 +7,22 @@ use super::helpers::collect_var_names;
 /// interior-mutability semantics, never a plain auto-ref borrow, regardless of awaiting), and
 /// the subset of those whose block provably holds across a genuine await (`awaited` — these
 /// additionally need the `'task` lock variant). `awaited` is always a subset of `referenced`.
+///
+/// `unresolved_call` is a *separate* subset of `referenced`: names whose `with` block span
+/// contains a call to a free function this pre-pass has no signature for (declared later, in
+/// another file, or genuinely external/opaque — same notion of "unresolved" as
+/// `Transpiler::unresolved_call_args`). Such a call might itself await internally; the pass has
+/// no way to tell, so it is never treated as an `awaited` signal (the plain, cheaper variant
+/// stays the default — see docs/qualifiers.md's residual-gap section). But combined with
+/// holding the lock across that call's whole span, it is exactly the shape that can deadlock at
+/// runtime with no compile error, so `infer_fn_body_qualifiers` warns on it by default when the
+/// value resolves to the plain variant. `unresolved_call` is always a subset of `referenced`,
+/// independent of `awaited` (a block can be in both, neither, or either alone).
 #[derive(Default)]
 struct WithSignals {
     referenced: std::collections::HashSet<String>,
     awaited: std::collections::HashSet<String>,
+    unresolved_call: std::collections::HashSet<String>,
 }
 
 impl Transpiler {
@@ -544,6 +556,35 @@ impl Transpiler {
                         self.record_cpu_reason(var_name, why, alias_of.get(var_name.as_str()));
                         self.inferred_qualifiers.insert(var_name.clone(), q);
                     }
+                }
+            }
+        }
+
+        // Default warning for the one subset of the residual gap worth flagging unconditionally
+        // (see docs/qualifiers.md's "The residual gap, and what to do about it"): a value held
+        // across a `with` block whose span also contains a call to a free function this pass
+        // has no signature for. If that unresolved call itself awaits, holding a plain
+        // (non-`'task`) lock across it deadlocks at runtime with no compile error — so when the
+        // value resolved to the plain variant despite this signal, say so, with no flag needed
+        // (unlike the broader, much noisier `--show-qualifiers` note for any value merely
+        // escaping into an unresolved callee, `with`-held or not).
+        for name in &with_signals.unresolved_call {
+            if alias_of.contains_key(name.as_str()) { continue; }
+            if matches!(self.inferred_qualifiers.get(name.as_str()), Some(OwnerQual::Actor | OwnerQual::Guard)) {
+                let line = self.fn_current_param_lines.get(name.as_str()).copied().unwrap_or(0);
+                let message = format!(
+                    "`{name}` is held across a `with` block whose span calls a function with no \
+                     visible signature here (declared later, in another file, or external); \
+                     inferred as the plain (non-`'task`) lock variant by default. If that call \
+                     awaits while `{name}` is held, this deadlocks at runtime with no compile \
+                     error — annotate `{name}` as `'actor'task`/`'guard'task` explicitly if it can"
+                );
+                // `infer_qualifiers` runs more than once for the same real function body (a
+                // pre-inference pass ahead of parameter emission, then again inside `emit_body`
+                // — see emit_top.rs's "Pre-inference pass" comment); dedupe so the same site
+                // isn't reported twice.
+                if self.with_block_unresolved_call_warned.insert((line, message.clone())) {
+                    self.push_warning(line, 0, message);
                 }
             }
         }
@@ -1389,6 +1430,7 @@ impl Transpiler {
         for stmt in stmts {
             if let Stmt::With(w) = stmt {
                 let has_await = self.stmts_have_await(&w.body, var_struct_types);
+                let has_unresolved_call = self.stmts_have_unresolved_call(&w.body);
                 for name in &w.names {
                     if !anonymous_vars.contains(name.as_str()) { continue; }
                     // Any `with`-block usage at all requires lock/interior-mutability
@@ -1397,6 +1439,9 @@ impl Transpiler {
                     out.referenced.insert(name.clone());
                     if has_await {
                         out.awaited.insert(name.clone());
+                    }
+                    if has_unresolved_call {
+                        out.unresolved_call.insert(name.clone());
                     }
                 }
             }
@@ -1615,6 +1660,116 @@ impl Transpiler {
                 e(callee) || args.iter().any(|a| e(&a.value))
             }
             // New async contexts — spawned separately, do not block the current span.
+            ExprKind::Task(_) | ExprKind::TaskWithTimeout(_, _) | ExprKind::Closure(_, _, _, _, _) => false,
+            _ => false,
+        }
+    }
+
+    /// Sibling scan to `stmts_have_await`/`expr_has_await`, same recursive boundary (does not
+    /// cross into a nested `task`/`TaskWithTimeout`/`Closure` literal), but looking for a
+    /// different thing: a call to a free function whose signature this pre-pass has never seen
+    /// (declared later, in another file, or genuinely external — the same notion of "unresolved"
+    /// `unresolved_call_args` already uses for the `--show-qualifiers` note, including its same
+    /// approximation for a call this pass can't otherwise classify, e.g. an enum-variant
+    /// constructor). Such a call is never itself proof of an await — unlike `task_fns`/
+    /// `struct_task_methods` members, the pass has no body to look into — but it is exactly the
+    /// blind spot the residual gap describes, so a `with`-held value whose span contains one
+    /// gets flagged by `infer_fn_body_qualifiers` for a default warning when it resolves to the
+    /// plain variant. Deliberately scoped to free-function calls only (`ExprKind::Call` with a
+    /// bare-variable callee) — an external *method* call is a real gap too but is left for a
+    /// future extension rather than guessed at here.
+    fn stmts_have_unresolved_call(&self, stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| self.stmt_has_unresolved_call(s))
+    }
+
+    fn stmt_has_unresolved_call(&self, stmt: &Stmt) -> bool {
+        let e = |ex: &Expr| self.expr_has_unresolved_call(ex);
+        let b = |body: &[Stmt]| self.stmts_have_unresolved_call(body);
+        match stmt {
+            Stmt::Let(s) => s.value.as_ref().is_some_and(e),
+            Stmt::LetDestructure(s) => e(&s.value),
+            Stmt::Return(r) => r.value.as_ref().is_some_and(e),
+            Stmt::Throw(t) => t.value.as_ref().is_some_and(e),
+            Stmt::Expr(ex) => e(ex),
+            Stmt::If(s) => s.branches.iter().any(|(c, body)| e(c) || b(body))
+                || s.else_body.as_ref().is_some_and(|body| b(body)),
+            Stmt::IfLet(s) => {
+                s.clauses.iter().any(|c| self.cond_clause_has_unresolved_call(c))
+                    || b(&s.then_body)
+                    || s.elif_branches.iter().any(|br| {
+                        br.clauses.iter().any(|c| self.cond_clause_has_unresolved_call(c)) || b(&br.body)
+                    })
+                    || s.else_body.as_ref().is_some_and(|body| b(body))
+            }
+            Stmt::Match(s) => e(&s.subject) || s.arms.iter().any(|arm| {
+                arm.guard.as_ref().is_some_and(e) || match &arm.body {
+                    MatchBody::Expr(ex) => e(ex),
+                    MatchBody::Block(body) => b(body),
+                }
+            }),
+            Stmt::While(s) => e(&s.condition) || b(&s.body),
+            Stmt::WhileLet(s) => e(&s.value) || b(&s.body),
+            Stmt::DoWhile(s) => b(&s.body) || e(&s.condition),
+            Stmt::Loop(s) => b(&s.body),
+            Stmt::For(s) => e(&s.iterable) || b(&s.body),
+            Stmt::Guard(s) => {
+                let cond_hit = match &s.cond {
+                    crate::ast::GuardCond::Expr(ex) => e(ex),
+                    crate::ast::GuardCond::Clauses(cs) => cs.iter().any(|c| self.cond_clause_has_unresolved_call(c)),
+                };
+                cond_hit || b(&s.else_body)
+            }
+            Stmt::Try(s) => b(&s.body) || s.catch_clauses.iter().any(|c| b(&c.body)),
+            Stmt::Defer(body) => b(body),
+            Stmt::With(s) => b(&s.body),
+            Stmt::Yield(ex, _) => e(ex),
+            Stmt::Break(_, v) => v.as_ref().is_some_and(e),
+            Stmt::KernelBlock(s) => b(&s.body),
+            _ => false,
+        }
+    }
+
+    fn cond_clause_has_unresolved_call(&self, c: &crate::ast::CondClause) -> bool {
+        match c {
+            crate::ast::CondClause::Expr(ex) => self.expr_has_unresolved_call(ex),
+            crate::ast::CondClause::Let(_, v) | crate::ast::CondClause::LetPat(_, v) => self.expr_has_unresolved_call(v),
+        }
+    }
+
+    fn expr_has_unresolved_call(&self, expr: &Expr) -> bool {
+        let e = |ex: &Expr| self.expr_has_unresolved_call(ex);
+        let b = |body: &[Stmt]| self.stmts_have_unresolved_call(body);
+        match &expr.kind {
+            ExprKind::Call(callee, args) => {
+                let is_unresolved = if let ExprKind::Var(fn_name) = &callee.kind {
+                    let is_struct_ctor = fn_name.chars().next().map(|c| c.is_uppercase()).unwrap_or(false)
+                        && self.struct_fields.contains_key(fn_name.as_str());
+                    !is_struct_ctor && !self.fn_sigs.contains_key(fn_name.as_str())
+                } else { false };
+                is_unresolved || e(callee) || args.iter().any(|a| e(&a.value))
+            }
+            ExprKind::MethodCall(recv, _, args) | ExprKind::OptionalMethodCall(recv, _, args) => {
+                e(recv) || args.iter().any(|a| e(&a.value))
+            }
+            ExprKind::BinOp(_, l, r) | ExprKind::Assign(l, r) | ExprKind::QuestionAssign(l, r)
+            | ExprKind::Else(l, r) | ExprKind::TryElse(l, r) => e(l) || e(r),
+            ExprKind::UnaryOp(_, inner) | ExprKind::Field(inner, _) | ExprKind::OptionalField(inner, _)
+            | ExprKind::Cast(inner, _) => e(inner),
+            ExprKind::Index(o, i) => e(o) || e(i),
+            ExprKind::Array(es) | ExprKind::Tuple(es) | ExprKind::Set(es) => es.iter().any(e),
+            ExprKind::If(s) => s.branches.iter().any(|(c, body)| e(c) || b(body))
+                || s.else_body.as_ref().is_some_and(|body| b(body)),
+            ExprKind::Match(s) => e(&s.subject) || s.arms.iter().any(|arm| match &arm.body {
+                MatchBody::Expr(ex) => e(ex),
+                MatchBody::Block(body) => b(body),
+            }),
+            ExprKind::Block(stmts) | ExprKind::Do(stmts) => b(stmts),
+            ExprKind::Loop(s) => b(&s.body),
+            ExprKind::GenericCall(callee, _, args) | ExprKind::Pipe(callee, _, args) => {
+                e(callee) || args.iter().any(|a| e(&a.value))
+            }
+            // New async contexts — spawned separately; an unresolved call in there is that
+            // context's own problem, not this span's.
             ExprKind::Task(_) | ExprKind::TaskWithTimeout(_, _) | ExprKind::Closure(_, _, _, _, _) => false,
             _ => false,
         }
