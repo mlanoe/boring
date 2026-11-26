@@ -1335,6 +1335,35 @@ impl Transpiler {
         (format!("&vec![{}]", withs.join(", ")), format!("&vec![{}]", withouts.join(", ")))
     }
 
+    pub(crate) fn boring_ecs_query_expr(
+        where_clause: &Option<QueryWhereClause>,
+        extra_with: &[String],
+    ) -> String {
+        let (with_vec, without_vec) = Self::boring_ecs_where_vecs(where_clause, extra_with);
+        let mut base = format!("__world.queryEntities({with_vec}, {without_vec})");
+        let mut extra_checks: Vec<String> = Vec::new();
+        if let Some(clause) = where_clause {
+            for term in &clause.terms {
+                match term {
+                    QueryFilterTerm::Added(t) => {
+                        extra_checks.push(format!("__world.isAdded(__e, Arc::<str>::from(\"{t}\"))"));
+                    }
+                    QueryFilterTerm::Changed(t) => {
+                        extra_checks.push(format!("__world.isChanged(__e, Arc::<str>::from(\"{t}\"))"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !extra_checks.is_empty() {
+            base = format!(
+                "{base}.into_iter().filter(|__e| {}).collect::<Vec<_>>()",
+                extra_checks.join(" && ")
+            );
+        }
+        base
+    }
+
     pub(crate) fn emit_boring_ecs_fn(&mut self, f: &FnDecl, self_type: Option<&str>) {
         let fn_name = match (self_type, f.name.as_str()) {
             (Some(st), n) => format!("{}_{}", camel_to_snake(st), camel_to_snake(n)),
@@ -1342,9 +1371,27 @@ impl Transpiler {
         };
         let fn_name = escape_rust_keyword(&fn_name);
 
+        let observer_param: Option<(String, String)> = f.params.first().and_then(|p| {
+            p.ty.as_ref().and_then(|ty| match ty {
+                Type::Generic(g, args) if (g == "On" || g == "Trigger") && args.len() == 1 => {
+                    args[0].name().map(|ev| (p.name.clone(), ev.to_string()))
+                }
+                Type::Named(n) if n.starts_with("On<") && n.ends_with('>') => {
+                    Some((p.name.clone(), n[3..n.len() - 1].trim().to_string()))
+                }
+                Type::Named(n) if n.starts_with("Trigger<") && n.ends_with('>') => {
+                    Some((p.name.clone(), n[8..n.len() - 1].trim().to_string()))
+                }
+                _ => None,
+            })
+        });
+
         let mut system_params = Vec::new();
         let mut component_params = Vec::new();
-        for p in &f.params {
+        for (idx, p) in f.params.iter().enumerate() {
+            if idx == 0 && observer_param.is_some() {
+                continue;
+            }
             if self.is_bevy_system_param(p) {
                 system_params.push(p);
             } else {
@@ -1378,7 +1425,11 @@ impl Transpiler {
         } else {
             ""
         };
-        self.line(&format!("pub fn {fn_name}(__world: &mut World){ret_str} {{"));
+        if let Some((ref obs_pname, ref ev_name)) = observer_param {
+            self.line(&format!("pub fn {fn_name}(__world: &mut World, {obs_pname}: &On<{ev_name}>){ret_str} {{"));
+        } else {
+            self.line(&format!("pub fn {fn_name}(__world: &mut World){ret_str} {{"));
+        }
         self.indent += 1;
 
         let prev_in_ecs = self.in_ecs_query;
@@ -1460,8 +1511,8 @@ impl Transpiler {
                     }
                 }
             }
-            let (with_vec, without_vec) = Self::boring_ecs_where_vecs(&f.ecs_where_clause, &with_names);
-            self.line(&format!("let __entities = __world.queryEntities({with_vec}, {without_vec});"));
+            let q_expr = Self::boring_ecs_query_expr(&f.ecs_where_clause, &with_names);
+            self.line(&format!("let __entities = {q_expr};"));
             self.line("for __entity in __entities {");
             self.indent += 1;
 

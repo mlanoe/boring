@@ -9,7 +9,6 @@
 //
 // See the LICENSE file at the project root for the full text.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -45,9 +44,10 @@ pub struct EcsState {
     pub current_entity: Option<(i64, i64)>,
     pub time_delta: f64,
     pub time_elapsed: f64,
-    pub held_keys: HashSet<String>,
     pub just_pressed_keys: HashSet<String>,
     pub just_released_keys: HashSet<String>,
+    pub pending_events: Vec<(String, Value)>,
+    pub observers: HashMap<String, Vec<FnDecl>>,
     pub active: bool,
 }
 
@@ -94,10 +94,6 @@ impl EcsState {
                 ("generation".to_string(), Value::Int(gen)),
             ],
         )
-    }
-
-    pub fn is_alive(&self, idx: usize, gen: i64) -> bool {
-        idx < self.alive.len() && self.alive[idx] && self.generations[idx] == gen
     }
 
     pub fn despawn(&mut self, idx: usize) {
@@ -213,11 +209,15 @@ fn fn_uses_ecs(f: &FnDecl) -> bool {
     if f.ecs_where_clause.is_some() {
         return true;
     }
+    if observer_event_name(f).is_some() {
+        return true;
+    }
     if f.attrs.iter().any(|a| {
         matches!(
             a.name.to_ascii_lowercase().as_str(),
             "schedule" | "startup" | "update" | "fixedupdate" | "fixed_update"
                 | "postupdate" | "post_update" | "observer" | "observe" | "after" | "before" | "chain"
+                | "state" | "instate" | "in_state"
         )
     }) {
         return true;
@@ -341,6 +341,17 @@ impl Interpreter {
                             let lower = s.name.to_ascii_lowercase();
                             self.ecs.resources.insert(lower, val);
                         }
+                    }
+                }
+                Item::Enum(e) if !e.variants.is_empty() && e.variants.iter().all(|v| v.fields.is_empty()) => {
+                    if !self.ecs.resources.contains_key(&e.name) {
+                        let first = &e.variants[0].name;
+                        let val = Value::EnumVariant {
+                            type_name: e.name.clone(),
+                            variant: first.clone(),
+                            fields: Vec::new(),
+                        };
+                        self.ecs.resources.insert(e.name.clone(), val);
                     }
                 }
                 Item::Let(l) if l.is_resource => {
@@ -528,6 +539,17 @@ impl Interpreter {
                     return Err(e);
                 }
             }
+            for ty_opt in &s.var_types {
+                if let Some(ty) = ty_opt {
+                    if matches!(ty, Type::Mut(_)) {
+                        if let Some(name) = type_base_name(ty) {
+                            if name != "Entity" {
+                                self.ecs.changed_ticks[idx].insert(name, self.ecs.tick);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         self.ecs.current_entity = prev_entity;
@@ -569,22 +591,36 @@ impl Interpreter {
         let mut fixed_update: Vec<(Option<String>, FnDecl)> = Vec::new();
         let mut update: Vec<(Option<String>, FnDecl)> = Vec::new();
         let mut post_update: Vec<(Option<String>, FnDecl)> = Vec::new();
+        self.ecs.observers.clear();
 
         for item in &program.items {
             match item {
                 Item::Struct(s) => {
                     for m in &s.methods {
                         if fn_uses_ecs(m) {
-                            classify_system(Some(s.name.clone()), m.clone(), &mut startup, &mut fixed_update, &mut update, &mut post_update);
+                            if let Some(ev_name) = observer_event_name(m) {
+                                self.ecs.observers.entry(ev_name).or_default().push(m.clone());
+                            } else {
+                                classify_system(Some(s.name.clone()), m.clone(), &mut startup, &mut fixed_update, &mut update, &mut post_update);
+                            }
                         }
                     }
                 }
                 Item::Fn(f) if fn_uses_ecs(f) => {
-                    classify_system(None, f.clone(), &mut startup, &mut fixed_update, &mut update, &mut post_update);
+                    if let Some(ev_name) = observer_event_name(f) {
+                        self.ecs.observers.entry(ev_name).or_default().push(f.clone());
+                    } else {
+                        classify_system(None, f.clone(), &mut startup, &mut fixed_update, &mut update, &mut post_update);
+                    }
                 }
                 _ => {}
             }
         }
+
+        let startup = sort_systems_topologically(startup);
+        let fixed_update = sort_systems_topologically(fixed_update);
+        let update = sort_systems_topologically(update);
+        let post_update = sort_systems_topologically(post_update);
 
         let max_frames: usize = std::env::var("BORING_ECS_FRAMES")
             .ok()
@@ -592,24 +628,51 @@ impl Interpreter {
             .unwrap_or(1);
 
         for (comp, f) in &startup {
-            self.run_ecs_system(comp.as_deref(), f)?;
+            if self.system_state_matches(f) {
+                self.run_ecs_system(comp.as_deref(), f)?;
+            }
         }
 
         for _ in 0..max_frames {
             self.sync_time_resource();
             for (comp, f) in &fixed_update {
-                self.run_ecs_system(comp.as_deref(), f)?;
+                if self.system_state_matches(f) {
+                    self.run_ecs_system(comp.as_deref(), f)?;
+                }
             }
             for (comp, f) in &update {
-                self.run_ecs_system(comp.as_deref(), f)?;
+                if self.system_state_matches(f) {
+                    self.run_ecs_system(comp.as_deref(), f)?;
+                }
             }
             for (comp, f) in &post_update {
-                self.run_ecs_system(comp.as_deref(), f)?;
+                if self.system_state_matches(f) {
+                    self.run_ecs_system(comp.as_deref(), f)?;
+                }
             }
             self.ecs.advance_tick();
         }
 
         Ok(())
+    }
+
+    fn system_state_matches(&self, f: &FnDecl) -> bool {
+        for attr in &f.attrs {
+            if attr.name.eq_ignore_ascii_case("state") || attr.name.eq_ignore_ascii_case("instate") || attr.name.eq_ignore_ascii_case("in_state") {
+                for arg in &attr.args {
+                    let parts: Vec<&str> = arg.split(&['.', ':'][..]).filter(|s| !s.is_empty()).collect();
+                    if parts.len() == 2 {
+                        let (enum_name, variant_name) = (parts[0], parts[1]);
+                        match self.ecs.resources.get(enum_name) {
+                            Some(Value::EnumVariant { type_name, variant, .. })
+                                if type_name == enum_name && variant == variant_name => {}
+                            _ => return false,
+                        }
+                    }
+                }
+            }
+        }
+        true
     }
 
     fn run_ecs_system(&mut self, owner_comp: Option<&str>, f: &FnDecl) -> Result<(), RuntimeError> {
@@ -648,6 +711,7 @@ impl Interpreter {
             }
             self.exec_system_body(&f.body, child)?;
             self.ecs.apply_commands();
+            self.flush_ecs_events()?;
             return Ok(());
         }
 
@@ -699,10 +763,63 @@ impl Interpreter {
             }
 
             self.exec_system_body(&f.body, child)?;
+            if let Some(oc) = owner_comp {
+                if f.mutating {
+                    self.ecs.changed_ticks[idx].insert(oc.to_string(), self.ecs.tick);
+                }
+            }
+            for p in &f.params {
+                if let Some(ty) = &p.ty {
+                    if matches!(ty, Type::Mut(_)) {
+                        if let Some(tname) = type_base_name(ty) {
+                            if tname != "Entity" && self.ecs.components[idx].contains_key(&tname) {
+                                self.ecs.changed_ticks[idx].insert(tname, self.ecs.tick);
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         self.ecs.current_entity = prev_entity;
         self.ecs.apply_commands();
+        self.flush_ecs_events()?;
+        Ok(())
+    }
+
+    fn flush_ecs_events(&mut self) -> Result<(), RuntimeError> {
+        while !self.ecs.pending_events.is_empty() {
+            let events = std::mem::take(&mut self.ecs.pending_events);
+            for (ev_name, ev_val) in events {
+                let obs_list = self.ecs.observers.get(&ev_name).cloned().unwrap_or_default();
+                for obs in obs_list {
+                    let child = Env::child(Rc::clone(&self.global));
+                    self.bind_ecs_ambient_env(&child);
+                    if let Some(first_p) = obs.params.first() {
+                        let trigger_obj = make_object(
+                            format!("On<{ev_name}>"),
+                            vec![("event".to_string(), ev_val.clone())],
+                        );
+                        child.borrow_mut().define(&first_p.name, trigger_obj);
+                    }
+                    for p in obs.params.iter().skip(1) {
+                        if let Some(ty) = &p.ty {
+                            if let Some(ty_name) = type_base_name(ty) {
+                                if ty_name == "Commands" {
+                                    child.borrow_mut().define_mut(&p.name, make_object(ECS_COMMANDS_TYPE.to_string(), Vec::new()));
+                                    child.borrow_mut().mark_content_mutable(&p.name);
+                                } else if let Some(val) = self.ecs.resources.get(&ty_name) {
+                                    child.borrow_mut().define_mut(&p.name, val.clone());
+                                    child.borrow_mut().mark_content_mutable(&p.name);
+                                }
+                            }
+                        }
+                    }
+                    self.exec_system_body(&obs.body, child)?;
+                    self.ecs.apply_commands();
+                }
+            }
+        }
         Ok(())
     }
 
@@ -770,6 +887,15 @@ impl Interpreter {
                     ECS_ENTITY_COMMANDS_TYPE.to_string(),
                     vec![("id".to_string(), Value::Int(eid))],
                 )))
+            }
+            "trigger" => {
+                if let Some(ev) = args.first() {
+                    if let Some(ev_name) = value_component_type_name(ev) {
+                        self.ecs.pending_events.push((ev_name, ev.clone()));
+                        return Some(Ok(Value::Void));
+                    }
+                }
+                Some(Err(err("commands.trigger() expects an event struct", line)))
             }
             _ => None,
         }
@@ -859,4 +985,81 @@ fn classify_system(
     } else {
         update.push((comp, f));
     }
+}
+
+fn observer_event_name(f: &FnDecl) -> Option<String> {
+    if let Some(first) = f.params.first() {
+        if let Some(ty) = &first.ty {
+            match ty {
+                Type::Generic(g, args) if (g == "On" || g == "Trigger") && args.len() == 1 => {
+                    return args[0].name().map(|s| s.to_string());
+                }
+                Type::Named(n) if n.starts_with("On<") && n.ends_with('>') => {
+                    return Some(n[3..n.len() - 1].trim().to_string());
+                }
+                Type::Named(n) if n.starts_with("Trigger<") && n.ends_with('>') => {
+                    return Some(n[8..n.len() - 1].trim().to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn sort_systems_topologically(systems: Vec<(Option<String>, FnDecl)>) -> Vec<(Option<String>, FnDecl)> {
+    let n = systems.len();
+    if n <= 1 {
+        return systems;
+    }
+    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
+    for (idx, (comp, f)) in systems.iter().enumerate() {
+        name_to_idx.insert(f.name.to_ascii_lowercase(), idx);
+        if let Some(c) = comp {
+            name_to_idx.insert(format!("{}_{}", c, f.name).to_ascii_lowercase(), idx);
+        }
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut in_deg: Vec<usize> = vec![0; n];
+    for (i, (_, f)) in systems.iter().enumerate() {
+        for attr in &f.attrs {
+            if attr.name.eq_ignore_ascii_case("after") {
+                for target in &attr.args {
+                    if let Some(&j) = name_to_idx.get(&target.to_ascii_lowercase()) {
+                        if i != j && !adj[j].contains(&i) {
+                            adj[j].push(i);
+                            in_deg[i] += 1;
+                        }
+                    }
+                }
+            } else if attr.name.eq_ignore_ascii_case("before") {
+                for target in &attr.args {
+                    if let Some(&j) = name_to_idx.get(&target.to_ascii_lowercase()) {
+                        if i != j && !adj[i].contains(&j) {
+                            adj[i].push(j);
+                            in_deg[j] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut order = Vec::with_capacity(n);
+    let mut visited = vec![false; n];
+    loop {
+        let next = (0..n).find(|&i| !visited[i] && in_deg[i] == 0);
+        let Some(u) = next else { break };
+        visited[u] = true;
+        order.push(u);
+        for &v in &adj[u] {
+            in_deg[v] -= 1;
+        }
+    }
+    for i in 0..n {
+        if !visited[i] {
+            order.push(i);
+        }
+    }
+    let mut opts: Vec<Option<(Option<String>, FnDecl)>> = systems.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| opts[i].take()).collect()
 }

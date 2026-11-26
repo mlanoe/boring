@@ -2936,6 +2936,15 @@ impl Transpiler {
             }
         }
 
+        if self.config.ecs_backend == EcsBackend::Boring && self.downcast_traits.contains("Resource") && is_unit_enum && e.type_params.is_empty() && !e.variants.is_empty() && e.name != "Schedule" {
+            self.blank();
+            self.line(&format!("impl Resource for {} {{}}", e.name));
+            self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", e.name));
+            if !e.attrs.iter().any(|a| a.name == "derive" && a.args.iter().any(|x| x == "Default")) {
+                self.line(&format!("impl Default for {} {{ fn default() -> Self {{ {}::{} }} }}", e.name, e.name, e.variants[0].name));
+            }
+        }
+
         self.self_type = prev;
     }
 

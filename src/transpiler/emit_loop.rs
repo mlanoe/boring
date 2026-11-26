@@ -382,8 +382,8 @@ impl Transpiler {
                         }
                     }
                 }
-                let (with_vec, without_vec) = Self::boring_ecs_where_vecs(&s.where_clause, &with_names);
-                self.line(&format!("for __entity in __world.queryEntities({with_vec}, {without_vec}) {{"));
+                let q_expr = Self::boring_ecs_query_expr(&s.where_clause, &with_names);
+                self.line(&format!("for __entity in {q_expr} {{"));
                 self.indent += 1;
                 let mut mut_writebacks: Vec<(String, String)> = Vec::new();
                 for (v, ty) in s.vars.iter().zip(s.var_types.iter()) {

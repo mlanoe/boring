@@ -188,3 +188,87 @@ def void main() throws:
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const ADVANCED_ECS_PROGRAM: &str = r#"
+enum GameState:
+    Menu
+    Playing
+
+@component
+data Item:
+    var int val = 0
+
+@resource
+data Log:
+    var string text = ""
+
+struct Ping as Event:
+    int code = 0
+
+@game
+data AdvGame:
+    string title = "Advanced"
+
+@schedule(Startup)
+def init_world():
+    commands.spawn((Item(val = 10),))
+
+@schedule(Update)
+@after(step_one)
+def step_two(mut Log log):
+    log.text = "{log.text}2"
+    commands.trigger(Ping(code = 42))
+
+@schedule(Update)
+def step_one(mut Log log):
+    log.text = "{log.text}1"
+
+@schedule(Update)
+@state(GameState.Playing)
+def only_in_playing(mut Log log):
+    log.text = "{log.text}P"
+
+@schedule(Update)
+@state(GameState.Menu)
+@after(step_two)
+def only_in_menu(mut Log log):
+    log.text = "{log.text}M"
+
+pub def on_ping(On<Ping> ev, mut Log log):
+    log.text = "{log.text}[ping:{ev.event.code}]"
+
+@schedule(PostUpdate)
+def check_added(Log log):
+    let added_count = query (Item) where added Item
+    print("log={log.text} added={added_count.count()}")
+"#;
+
+#[test]
+fn advanced_ecs_features_work_in_interpreter_and_transpiler() {
+    let dir = std::env::temp_dir().join(format!("boring_ecs_adv_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("adv.br");
+    std::fs::write(&file, ADVANCED_ECS_PROGRAM).unwrap();
+
+    let interp_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run advanced ecs in interpreter");
+    assert!(interp_out.status.success(), "interp stderr: {}", String::from_utf8_lossy(&interp_out.stderr));
+    let interp_stdout = String::from_utf8_lossy(&interp_out.stdout);
+    assert_eq!(interp_stdout.trim(), "log=12[ping:42]M added=1");
+
+    let build_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--emit-rust", "adv.br"])
+        .output()
+        .expect("failed to emit rust for advanced ecs");
+    assert!(build_out.status.success(), "build stderr: {}", String::from_utf8_lossy(&build_out.stderr));
+    let rs = String::from_utf8_lossy(&build_out.stdout);
+    assert!(rs.contains("pub fn __boring_trigger_Ping("), "expected observer dispatcher:\n{rs}");
+    assert!(rs.contains("GameState::Menu"), "expected state check:\n{rs}");
+    assert!(rs.contains("isAdded"), "expected Added filter:\n{rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

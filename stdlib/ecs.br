@@ -25,6 +25,14 @@ pub trait Component:
 pub trait Resource:
     pass
 
+pub trait Event:
+    pass
+
+pub struct On<E>:
+    pub E event
+
+pub use Trigger<E> as On<E>
+
 # ── Entity ────────────────────────────────────────────────────────────────────
 
 pub struct Entity:

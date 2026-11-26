@@ -312,7 +312,17 @@ impl Transpiler {
             collect_all_items(&prog.items, &mut all_items);
         }
 
+        #[derive(Clone)]
+        struct BoringSystemEntry {
+            fn_name: String,
+            raw_name: String,
+            after: Vec<String>,
+            before: Vec<String>,
+            states: Vec<(String, String)>,
+        }
+
         let mut resources = Vec::new();
+        let mut state_enums: Vec<String> = Vec::new();
         for item in &all_items {
             match item {
                 Item::Struct(s) if (s.is_resource || s.is_game) && (s.fields.is_empty() || s.fields.iter().all(|f| f.default.is_some())) => {
@@ -325,14 +335,49 @@ impl Transpiler {
             }
         }
 
-        let mut startup_systems: Vec<String> = Vec::new();
-        let mut fixed_update_systems: Vec<String> = Vec::new();
-        let mut update_systems: Vec<String> = Vec::new();
-        let mut post_update_systems: Vec<String> = Vec::new();
+        let mut startup_systems: Vec<BoringSystemEntry> = Vec::new();
+        let mut fixed_update_systems: Vec<BoringSystemEntry> = Vec::new();
+        let mut update_systems: Vec<BoringSystemEntry> = Vec::new();
+        let mut post_update_systems: Vec<BoringSystemEntry> = Vec::new();
+        let mut observers: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
 
-        let classify = |attrs: &[Attr], fn_name: String, is_ecs: bool,
-                        startup: &mut Vec<String>, fixed: &mut Vec<String>,
-                        update: &mut Vec<String>, post: &mut Vec<String>| {
+        let observer_event_of = |f: &FnDecl| -> Option<String> {
+            f.params.first().and_then(|p| p.ty.as_ref()).and_then(|ty| match ty {
+                Type::Generic(g, args) if (g == "On" || g == "Trigger") && args.len() == 1 => {
+                    args[0].name().map(|s| s.to_string())
+                }
+                Type::Named(n) if n.starts_with("On<") && n.ends_with('>') => {
+                    Some(n[3..n.len() - 1].trim().to_string())
+                }
+                Type::Named(n) if n.starts_with("Trigger<") && n.ends_with('>') => {
+                    Some(n[8..n.len() - 1].trim().to_string())
+                }
+                _ => None,
+            })
+        };
+
+        let parse_states = |attrs: &[Attr], state_enums: &mut Vec<String>| -> Vec<(String, String)> {
+            let mut out = Vec::new();
+            for a in attrs {
+                if a.name.eq_ignore_ascii_case("state") || a.name.eq_ignore_ascii_case("instate") || a.name.eq_ignore_ascii_case("in_state") {
+                    for arg in &a.args {
+                        let parts: Vec<&str> = arg.split(&['.', ':'][..]).filter(|s| !s.is_empty()).collect();
+                        if parts.len() == 2 {
+                            if !state_enums.iter().any(|e| e == parts[0]) {
+                                state_enums.push(parts[0].to_string());
+                            }
+                            out.push((parts[0].to_string(), parts[1].to_string()));
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let classify = |attrs: &[Attr], fn_name: String, raw_name: String, is_ecs: bool,
+                        state_enums: &mut Vec<String>,
+                        startup: &mut Vec<BoringSystemEntry>, fixed: &mut Vec<BoringSystemEntry>,
+                        update: &mut Vec<BoringSystemEntry>, post: &mut Vec<BoringSystemEntry>| {
             let is_startup = attrs.iter().any(|a| {
                 a.name.eq_ignore_ascii_case("startup")
                     || (a.name.eq_ignore_ascii_case("schedule") && a.args.iter().any(|x| x.eq_ignore_ascii_case("startup")))
@@ -352,14 +397,25 @@ impl Transpiler {
                     || (a.name.eq_ignore_ascii_case("schedule") && a.args.iter().any(|x| x.eq_ignore_ascii_case("update")))
             }) || (is_ecs && !is_startup && !is_fixed && !is_post);
 
+            let after: Vec<String> = attrs.iter()
+                .filter(|a| a.name.eq_ignore_ascii_case("after"))
+                .flat_map(|a| a.args.iter().map(|s| escape_rust_keyword(&camel_to_snake(s))))
+                .collect();
+            let before: Vec<String> = attrs.iter()
+                .filter(|a| a.name.eq_ignore_ascii_case("before"))
+                .flat_map(|a| a.args.iter().map(|s| escape_rust_keyword(&camel_to_snake(s))))
+                .collect();
+            let states = parse_states(attrs, state_enums);
+
+            let entry = BoringSystemEntry { fn_name, raw_name, after, before, states };
             if is_startup {
-                startup.push(fn_name);
+                startup.push(entry);
             } else if is_fixed {
-                fixed.push(fn_name);
+                fixed.push(entry);
             } else if is_post {
-                post.push(fn_name);
+                post.push(entry);
             } else if is_update {
-                update.push(fn_name);
+                update.push(entry);
             }
         };
 
@@ -369,17 +425,83 @@ impl Transpiler {
                     for m in &s.methods {
                         if self.is_ecs_fn(m) {
                             let fn_name = escape_rust_keyword(&format!("{}_{}", camel_to_snake(&s.name), camel_to_snake(&m.name)));
-                            classify(&m.attrs, fn_name, true, &mut startup_systems, &mut fixed_update_systems, &mut update_systems, &mut post_update_systems);
+                            if let Some(ev) = observer_event_of(m) {
+                                observers.entry(ev).or_default().push(fn_name);
+                            } else {
+                                classify(&m.attrs, fn_name, m.name.clone(), true, &mut state_enums, &mut startup_systems, &mut fixed_update_systems, &mut update_systems, &mut post_update_systems);
+                            }
                         }
                     }
                 }
                 Item::Fn(f) => {
                     let is_ecs = self.is_ecs_fn(f);
                     let fn_name = escape_rust_keyword(&camel_to_snake(&f.name));
-                    classify(&f.attrs, fn_name, is_ecs, &mut startup_systems, &mut fixed_update_systems, &mut update_systems, &mut post_update_systems);
+                    if let Some(ev) = observer_event_of(f) {
+                        observers.entry(ev).or_default().push(fn_name);
+                    } else {
+                        classify(&f.attrs, fn_name, f.name.clone(), is_ecs, &mut state_enums, &mut startup_systems, &mut fixed_update_systems, &mut update_systems, &mut post_update_systems);
+                    }
                 }
                 _ => {}
             }
+        }
+
+        let topo_sort = |systems: Vec<BoringSystemEntry>| -> Vec<BoringSystemEntry> {
+            let n = systems.len();
+            if n <= 1 { return systems; }
+            let mut map = std::collections::HashMap::new();
+            for (i, s) in systems.iter().enumerate() {
+                map.insert(s.fn_name.to_ascii_lowercase(), i);
+                map.insert(s.raw_name.to_ascii_lowercase(), i);
+            }
+            let mut adj = vec![Vec::new(); n];
+            let mut in_deg = vec![0usize; n];
+            for (i, s) in systems.iter().enumerate() {
+                for a in &s.after {
+                    if let Some(&j) = map.get(&a.to_ascii_lowercase()) {
+                        if i != j && !adj[j].contains(&i) { adj[j].push(i); in_deg[i] += 1; }
+                    }
+                }
+                for b in &s.before {
+                    if let Some(&j) = map.get(&b.to_ascii_lowercase()) {
+                        if i != j && !adj[i].contains(&j) { adj[i].push(j); in_deg[j] += 1; }
+                    }
+                }
+            }
+            let mut order = Vec::with_capacity(n);
+            let mut visited = vec![false; n];
+            loop {
+                let next = (0..n).find(|&i| !visited[i] && in_deg[i] == 0);
+                let Some(u) = next else { break };
+                visited[u] = true;
+                order.push(u);
+                for &v in &adj[u] { in_deg[v] -= 1; }
+            }
+            for i in 0..n { if !visited[i] { order.push(i); } }
+            let mut opts: Vec<Option<BoringSystemEntry>> = systems.into_iter().map(Some).collect();
+            order.into_iter().filter_map(|i| opts[i].take()).collect()
+        };
+
+        let startup_systems = topo_sort(startup_systems);
+        let fixed_update_systems = topo_sort(fixed_update_systems);
+        let update_systems = topo_sort(update_systems);
+        let post_update_systems = topo_sort(post_update_systems);
+
+        // Emit observer dispatchers
+        let mut obs_events: Vec<String> = observers.keys().cloned().collect();
+        obs_events.sort();
+        for ev in &obs_events {
+            self.line(&format!("pub fn __boring_trigger_{ev}(__world: &mut World, __event: &{ev}) {{"));
+            self.indent += 1;
+            self.line(&format!("let __trigger = On {{ event: __event.clone() }};"));
+            if let Some(fns) = observers.get(ev) {
+                for fn_name in fns {
+                    self.line(&format!("{fn_name}(__world, &__trigger);"));
+                }
+            }
+            self.indent -= 1;
+            self.line("}");
+            self.blank();
         }
 
         self.line("pub fn build_app() -> App {");
@@ -393,6 +515,11 @@ impl Transpiler {
             }
             self.line(&format!("app.world.insertResource(Arc::<str>::from(\"{res}\"), Arc::new({res}::default()) as Arc<dyn Resource>);"));
         }
+        for st_enum in &state_enums {
+            if !resources.iter().any(|r| r == st_enum) {
+                self.line(&format!("app.world.insertResource(Arc::<str>::from(\"{st_enum}\"), Arc::new({st_enum}::default()) as Arc<dyn Resource>);"));
+            }
+        }
         for s in extra_stmts {
             if matches!(s, Item::Stmt(Stmt::Comment(_))) {
                 continue;
@@ -404,22 +531,33 @@ impl Transpiler {
         self.line("}");
         self.blank();
 
+        let emit_sys_call = |this: &mut Self, sys: &BoringSystemEntry| {
+            if sys.states.is_empty() {
+                this.line(&format!("{}(&mut app.world);", sys.fn_name));
+            } else {
+                let conds: Vec<String> = sys.states.iter().map(|(en, var)| {
+                    format!("app.world.getResource(Arc::<str>::from(\"{en}\")).and_then(|r| r.boring_as_any().downcast_ref::<{en}>().cloned()) == Some({en}::{var})")
+                }).collect();
+                this.line(&format!("if {} {{ {}(&mut app.world); }}", conds.join(" && "), sys.fn_name));
+            }
+        };
+
         self.line("pub fn run_ecs_app(app: &mut App) {");
         self.indent += 1;
         for sys in &startup_systems {
-            self.line(&format!("{sys}(&mut app.world);"));
+            emit_sys_call(self, sys);
         }
         self.line("let max_frames: isize = std::env::var(\"BORING_ECS_FRAMES\").ok().and_then(|s| s.parse().ok()).unwrap_or(app.max_frames);");
         self.line("for _ in 0..max_frames {");
         self.indent += 1;
         for sys in &fixed_update_systems {
-            self.line(&format!("{sys}(&mut app.world);"));
+            emit_sys_call(self, sys);
         }
         for sys in &update_systems {
-            self.line(&format!("{sys}(&mut app.world);"));
+            emit_sys_call(self, sys);
         }
         for sys in &post_update_systems {
-            self.line(&format!("{sys}(&mut app.world);"));
+            emit_sys_call(self, sys);
         }
         self.line("app.world.advanceTick();");
         self.indent -= 1;

@@ -6364,7 +6364,7 @@ fn is_ecs_fn_decl(f: &crate::ast::FnDecl) -> bool {
     if f.attrs.iter().any(|a| {
         matches!(
             a.name.to_ascii_lowercase().as_str(),
-            "schedule" | "startup" | "update" | "fixedupdate" | "fixed_update" | "observer" | "observe" | "after" | "before" | "chain" | "on_event"
+            "schedule" | "startup" | "update" | "fixedupdate" | "fixed_update" | "postupdate" | "post_update" | "observer" | "observe" | "after" | "before" | "chain" | "on_event" | "state" | "instate" | "in_state"
         )
     }) {
         return true;

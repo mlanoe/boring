@@ -7580,9 +7580,9 @@ impl Transpiler {
                 }
             }
         }
-        let (with_vec, without_vec) = Self::boring_ecs_where_vecs(&f.where_clause, &with_names);
+        let q_expr = Self::boring_ecs_query_expr(&f.where_clause, &with_names);
         if f.kind == EcsFetchKind::Any && f.components.is_empty() {
-            return format!("!__world.queryEntities({with_vec}, {without_vec}).is_empty()");
+            return format!("!{q_expr}.is_empty()");
         }
         let mut proj_parts = Vec::new();
         for c in &f.components {
@@ -7606,24 +7606,24 @@ impl Transpiler {
         };
         match f.kind {
             EcsFetchKind::All => {
-                format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().map(|__entity| {proj}).collect::<Vec<_>>()")
+                format!("{q_expr}.into_iter().map(|__entity| {proj}).collect::<Vec<_>>()")
             }
             EcsFetchKind::First | EcsFetchKind::Any => {
                 if f.is_optional {
-                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj})")
+                    format!("{q_expr}.into_iter().next().map(|__entity| {proj})")
                 } else if self.ecs_query_throws {
-                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj}).ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from(\"no matching entity found\"))?")
+                    format!("{q_expr}.into_iter().next().map(|__entity| {proj}).ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from(\"no matching entity found\"))?")
                 } else {
-                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj}).expect(\"no matching entity found\")")
+                    format!("{q_expr}.into_iter().next().map(|__entity| {proj}).expect(\"no matching entity found\")")
                 }
             }
             EcsFetchKind::Single => {
                 if f.is_optional {
-                    format!("__world.queryEntities({with_vec}, {without_vec}).into_iter().next().map(|__entity| {proj})")
+                    format!("{q_expr}.into_iter().next().map(|__entity| {proj})")
                 } else if self.ecs_query_throws {
-                    format!("{{ let __es = __world.queryEntities({with_vec}, {without_vec}); if __es.len() != 1 {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"expected single entity\")); }} let __entity = __es.into_iter().next().unwrap(); {proj} }}")
+                    format!("{{ let __es = {q_expr}; if __es.len() != 1 {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"expected single entity\")); }} let __entity = __es.into_iter().next().unwrap(); {proj} }}")
                 } else {
-                    format!("{{ let __es = __world.queryEntities({with_vec}, {without_vec}); assert_eq!(__es.len(), 1, \"query single: expected 1 matching entity\"); let __entity = __es.into_iter().next().unwrap(); {proj} }}")
+                    format!("{{ let __es = {q_expr}; assert_eq!(__es.len(), 1, \"query single: expected 1 matching entity\"); let __entity = __es.into_iter().next().unwrap(); {proj} }}")
                 }
             }
         }
@@ -7632,6 +7632,20 @@ impl Transpiler {
     fn try_emit_boring_ecs_method(&self, obj: &Expr, method: &str, args: &[Arg]) -> Option<String> {
         let is_commands = matches!(&obj.kind, ExprKind::Var(n) if n == "commands")
             || matches!(&obj.kind, ExprKind::Field(inner, f) if matches!(&inner.kind, ExprKind::Var(n) if n == "ecs") && f == "commands");
+        if is_commands && method == "trigger" && args.len() == 1 {
+            let ev_expr = &args[0].value;
+            let ev_name = match &ev_expr.kind {
+                ExprKind::Call(c, _) => match &c.kind {
+                    ExprKind::Var(n) => Some(n.clone()),
+                    _ => None,
+                },
+                _ => self.resolve_expr_type(ev_expr).and_then(|t| t.name().map(|s| s.to_string())),
+            };
+            if let Some(ename) = ev_name {
+                let emitted = self.emit_expr(ev_expr);
+                return Some(format!("__boring_trigger_{ename}(__world, &{emitted})"));
+            }
+        }
         if is_commands && method == "spawn" {
             let mut stmts = Vec::new();
             stmts.push("let __e = __world.spawnEmpty();".to_string());
