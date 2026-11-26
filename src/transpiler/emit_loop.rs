@@ -628,11 +628,14 @@ impl Transpiler {
         }
         // Track loop variables from Vec<Arc<str>> iterables so string methods dispatch correctly.
         let iterable_is_str_vec = match &s.iterable.kind {
-            ExprKind::Var(v) => self.str_vec_vars.contains(v.as_str()),
-            ExprKind::MethodCall(_, m, _) => m == "split" || m == "graphemes",
+            ExprKind::Var(v) if self.str_vec_vars.contains(v.as_str()) => true,
+            ExprKind::MethodCall(_, m, _) if m == "split" || m == "graphemes" => true,
             ExprKind::Array(elems) => !elems.is_empty()
                 && elems.iter().all(|e| matches!(&e.kind, ExprKind::Str(_) | ExprKind::StringInterp(_))),
-            _ => false,
+            _ => self.overload_arg_type(&s.iterable)
+                .or_else(|| self.resolve_expr_type(&s.iterable))
+                .and_then(|t| loop_element_type(&t))
+                .is_some_and(|t| Self::is_string_type(&t) || matches!(t.without_mut(), Type::Named(n) if n == "str")),
         };
         if iterable_is_str_vec {
             for v in &s.vars {
