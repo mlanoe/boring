@@ -148,7 +148,7 @@ Permission comes from the **type** (`mut Type`), not the binding keyword alone �
 
 Qualifier constraints: `mut 'shared` (and `var mut 'shared`) → compile error in both `boring run` and `boring build` (caught by the semantic checker) — `'shared` has no interior mutability for `mut` to unlock. `var 'guard` compiles cleanly with no warning today.
 
-Parameter passing hierarchy (`var` ≥ `mut` ≥ `let`, caller can pass down, never up) is the intended design but is **not currently enforced** — passing a `let` binding into a `var` parameter compiles and runs without error. (Unlike local bindings above, the parameter model itself is a distinct case from local bindings — see [book.md](docs/book.md#mut-vs-var-on-a-struct-parameter)'s "`mut` vs `var` on a struct parameter".)
+Parameter passing hierarchy (`var` ≥ `mut` ≥ `let`, caller can pass down, never up) is enforced by the semantic checker (`boring run` and `boring build` alike): passing a `let` binding into a `var` or `mut` parameter, or a `mut` binding into a `var` parameter, is a checker error. Best-effort like the collection content-mutation check above — only a bare variable argument whose binding is statically known in scope is checked; a field, index, or call-result argument is never flagged. (Unlike local bindings above, the parameter model itself is a distinct case from local bindings — see [book.md](docs/book.md#mut-vs-var-on-a-struct-parameter)'s "`mut` vs `var` on a struct parameter".)
 
 ## Enums
 

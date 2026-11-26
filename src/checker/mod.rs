@@ -236,6 +236,13 @@ struct Checker {
     /// `Type::LabeledArray`. See docs/array-multidim-proposal.md,
     /// "Cross-label compatibility between same-shape types".
     fn_param_types: HashMap<String, Vec<Option<Type>>>,
+    /// Free function name -> each positional parameter's `(mutable, rebindable)` flags
+    /// — `fn_param_types`'s mutability analogue, same indexing (including a trailing
+    /// variadic param, filtered out the same way at use sites). Used only by
+    /// `check_call_mut_hierarchy` to enforce docs/book.md's "Parameter passing
+    /// hierarchy" (`var` ≥ `mut` ≥ `let`: a caller may pass a more-permissive binding
+    /// into a less-permissive parameter, never the reverse).
+    fn_param_mut: HashMap<String, Vec<(bool, bool)>>,
     /// Every type-parameter name declared by any fn/method/struct in the program;
     /// a `Named` type with one of these names is never treated as a concrete type
     /// by `check_call_arg_types`.
@@ -395,6 +402,7 @@ impl Checker {
             fn_gpu_arg_params: HashMap::new(),
             fn_returns_resident_tuple: HashMap::new(),
             fn_param_types: HashMap::new(),
+            fn_param_mut: HashMap::new(),
             generic_names: std::collections::HashSet::new(),
             imported_types: std::collections::HashSet::new(),
             imported_fns: HashMap::new(),
@@ -829,6 +837,7 @@ impl Checker {
         let var_flags: Vec<bool> = f.params.iter().map(|p| p.rebindable).collect();
         self.fn_var_params.insert(f.name.clone(), var_flags);
         self.fn_param_types.insert(f.name.clone(), f.params.iter().map(|p| p.ty.clone()).collect());
+        self.fn_param_mut.insert(f.name.clone(), f.params.iter().map(|p| (p.mutable, p.rebindable)).collect());
         self.generic_names.extend(f.type_params.iter().cloned());
         {
             let mut param_names = Vec::new();
@@ -2422,6 +2431,87 @@ impl Checker {
         }
     }
 
+    /// docs/book.md "Parameter passing hierarchy" (`var` ≥ `mut` ≥ `let`): a `mut`/`var`
+    /// parameter requires the caller's own argument binding to be at least as permissive,
+    /// never less — passing a `let` binding into a `var` parameter, or a `let` binding
+    /// into a `mut` one, is rejected instead of silently compiling (previously a
+    /// documented gap: CLAUDE.md "Parameter passing hierarchy"). Best-effort and
+    /// conservative like `check_collection_content_mutation`: only fires for a bare
+    /// variable argument (`ExprKind::Var`) whose binding is statically known in the
+    /// current scope — never guessed for a field, index, or call-result argument.
+    fn check_call_mut_hierarchy(&mut self, callee: &Expr, args: &[Arg]) {
+        if self.kernel_dispatch_only { return; }
+        if args.iter().any(|a| a.spread || a.default_rest) { return; }
+        let ExprKind::Var(name) = &callee.kind else { return };
+        if self.fn_overloaded.contains(name.as_str()) || self.lookup(name).is_some() { return; }
+        let (Some(mutflags), Some(arity)) = (self.fn_param_mut.get(name.as_str()), self.fn_arity.get(name.as_str())) else { return };
+        if arity.variadic.is_some() || arity.param_names.len() != mutflags.len() { return; }
+        let params: Vec<(String, bool, bool)> = arity.param_names.iter().cloned()
+            .zip(mutflags.iter().cloned())
+            .map(|(n, (m, r))| (n, m, r))
+            .collect();
+        self.report_mut_hierarchy_violations(&name.clone(), &params, args);
+    }
+
+    /// Method-call analogue of `check_call_mut_hierarchy`, reusing `struct_methods`'
+    /// full `Param` list (mutable/rebindable already on hand, unlike the free-function
+    /// path, which only tracks types in `fn_param_types` and needs `fn_param_mut`
+    /// alongside it). Same restrictions as `check_method_arg_types`: skipped when the
+    /// method is overloaded or also declared in an imported file (ambiguous without
+    /// real argument-type resolution).
+    fn check_method_mut_hierarchy(&mut self, recv: &Expr, method: &str, args: &[Arg]) {
+        if self.kernel_dispatch_only { return; }
+        if args.iter().any(|a| a.spread || a.default_rest) { return; }
+        let Some((ArgClass::User(s), _)) = self.arg_class(recv) else { return };
+        let key = (s.clone(), method.to_string());
+        let params: Vec<(String, bool, bool)> = if let Some(overloads) = self.struct_methods.get(&key) {
+            if self.imported_methods.contains_key(&key) { return; }
+            if overloads.len() != 1 || overloads[0].iter().any(|p| p.variadic) { return; }
+            overloads[0].iter().map(|p| (p.name.clone(), p.mutable, p.rebindable)).collect()
+        } else { return };
+        self.report_mut_hierarchy_violations(&format!("{}.{}", s, method), &params, args);
+    }
+
+    /// Shared by `check_call_mut_hierarchy` and `check_method_mut_hierarchy`: matches
+    /// `args` to `params` (name, mutable, rebindable) the same positional/labeled way
+    /// `report_arg_mismatches` does, then flags any bare-variable argument whose
+    /// binding's hierarchy rank falls short of the matched parameter's.
+    fn report_mut_hierarchy_violations(&mut self, fname: &str, params: &[(String, bool, bool)], args: &[Arg]) {
+        let mut pos = 0;
+        let mut found: Vec<(String, String, bool, BindingKind, usize, usize)> = Vec::new();
+        for a in args {
+            let idx = match &a.label {
+                Some(l) => params.iter().position(|p| &p.0 == l),
+                None => { pos += 1; Some(pos - 1) }
+            };
+            let Some(i) = idx else { continue };
+            let Some((pname, mutable, rebindable)) = params.get(i) else { continue };
+            let required = param_required_rank(*mutable, *rebindable);
+            if required == 0 { continue; }
+            let ExprKind::Var(arg_name) = &a.value.kind else { continue };
+            let Some(binding) = self.lookup(arg_name) else { continue };
+            if mut_hierarchy_rank(&binding.kind) >= required { continue; }
+            found.push((arg_name.clone(), pname.clone(), *rebindable, binding.kind.clone(), a.value.line, a.value.col));
+        }
+        for (arg_name, pname, rebindable, actual, line, col) in found {
+            let (need_kw, need_desc) = if rebindable { ("var", "`var` or `var mut`") } else { ("mut", "`mut` or `var mut`") };
+            let actual_desc = match actual {
+                BindingKind::Let => "immutable (`let`)",
+                BindingKind::Lazy => "`lazy` (write-once, not rebindable)",
+                BindingKind::Mut => "`mut` (fixed, not rebindable)",
+                BindingKind::Var => unreachable!("rank 2 always satisfies any required rank"),
+            };
+            self.error(
+                format!(
+                    "cannot pass `{arg_name}` ({actual_desc}) to the `{need_kw}` parameter `{pname}` of `{fname}`: \
+                     the caller's own binding must be at least as permissive (`var` ≥ `mut` ≥ `let`); \
+                     fix: declare `{arg_name}` as {need_desc}"
+                ),
+                line, col,
+            );
+        }
+    }
+
     /// The GPU residency qualifier (`GpuUnified`/`GpuGlobal`) written on a type, looking through `mut`.
     fn gpu_resident_qual(ty: &Option<Type>) -> Option<OwnerQual> {
         fn go(t: &Type) -> Option<OwnerQual> {
@@ -3131,6 +3221,7 @@ impl Checker {
                 self.check_call_arity(callee, args, expr.line, expr.col);
                 self.check_call_dot_variants(callee, args);
                 self.check_call_arg_types(callee, args);
+                self.check_call_mut_hierarchy(callee, args);
                 // A resident value passed as a bare argument at a position the callee
                 // is known to consume residently (`fn_gpu_arg_params`, populated by
                 // `scan_fn_gpu_arg_params`) is legal without `with` first — that's the
@@ -3201,6 +3292,7 @@ impl Checker {
                     self.check_same_object_lend(recv, method, args);
                     self.check_actor_param_args(recv, method, args);
                     self.check_method_arg_types(recv, method, args);
+                    self.check_method_mut_hierarchy(recv, method, args);
                 }
             }
             ExprKind::GenericCall(callee, _, args) => {
@@ -3757,6 +3849,26 @@ fn param_binding(p: &Param) -> BindingKind {
     if p.rebindable { BindingKind::Var }
     else if p.mutable { BindingKind::Mut }
     else { BindingKind::Let }
+}
+
+/// Rank in docs/book.md's "Parameter passing hierarchy" (`var` ≥ `mut` ≥ `let`):
+/// a binding may be passed into a parameter that requires its own rank or lower,
+/// never a higher one. `Lazy` (write-once, never rebound and never gated `mut`/
+/// `var mut` the way a collection or `'actor`/`'guard` binding is) ranks with
+/// `let` — the safe, conservative default, same spirit as `content_mutable`
+/// defaulting to `true` for untracked binding forms elsewhere in this checker.
+fn mut_hierarchy_rank(kind: &BindingKind) -> u8 {
+    match kind {
+        BindingKind::Var => 2,
+        BindingKind::Mut => 1,
+        BindingKind::Let | BindingKind::Lazy => 0,
+    }
+}
+
+/// The rank a parameter's own `(mutable, rebindable)` flags require of the
+/// caller's argument binding, same scale as `mut_hierarchy_rank`.
+fn param_required_rank(mutable: bool, rebindable: bool) -> u8 {
+    if rebindable { 2 } else if mutable { 1 } else { 0 }
 }
 
 fn bind_in_pattern(pat: &Pattern, line: usize, col: usize, f: &mut impl FnMut(&str, usize, usize)) {
@@ -4896,6 +5008,122 @@ mod collection_content_mut_tests {
     #[test]
     fn mutating_a_captured_var_collection_in_a_closure_is_rejected() {
         assert_rejected("def main():\n    var [int] v = [1]\n    let f = (): v.push(2)\n    f()\n", "v");
+    }
+}
+
+/// docs/book.md "Parameter passing hierarchy" (`var` ≥ `mut` ≥ `let`): a caller may pass
+/// a more-permissive binding into a less-permissive parameter, never the reverse.
+/// Previously a documented gap (CLAUDE.md): passing a `let` binding into a `var`
+/// parameter compiled and ran silently.
+#[cfg(test)]
+mod call_mut_hierarchy_tests {
+    use crate::lexer::lex;
+    use crate::parser::parse;
+
+    fn errors_for(src: &str) -> Vec<String> {
+        let tokens = lex(src).expect("lex error");
+        let program = parse(tokens).expect("parse error");
+        super::check(&program).errors.into_iter().map(|e| e.message).collect()
+    }
+
+    fn assert_rejected(src: &str, arg: &str, kw: &str) {
+        let errs = errors_for(src);
+        assert!(
+            errs.iter().any(|e| e.contains(&format!("`{arg}`")) && e.contains(&format!("`{kw}` parameter")) && e.contains("`var` ≥ `mut` ≥ `let`")),
+            "expected a mut-hierarchy rejection for `{arg}` into a `{kw}` parameter, got {errs:?}\nsrc:\n{src}"
+        );
+    }
+
+    fn assert_ok(src: &str) {
+        let errs = errors_for(src);
+        assert!(errs.is_empty(), "expected no errors, got {errs:?}\nsrc:\n{src}");
+    }
+
+    #[test]
+    fn let_into_var_param_is_rejected() {
+        assert_rejected(
+            "def add_one(var int x):\n    x += 1\ndef main():\n    let n = 5\n    add_one(n)\n",
+            "n", "var",
+        );
+    }
+
+    #[test]
+    fn mut_into_var_param_is_rejected() {
+        // `mut` is fixed (not rebindable) — insufficient for a `var` parameter, which
+        // may reseat the caller's own variable.
+        assert_rejected(
+            "def reseat(var int x):\n    x = 9\ndef main():\n    mut n = 5\n    reseat(n)\n",
+            "n", "var",
+        );
+    }
+
+    #[test]
+    fn let_into_mut_param_is_rejected() {
+        assert_rejected(
+            "struct Point:\n    var float x\n    var float y\ndef mutate(mut Point p):\n    p.x = 7.0\ndef main():\n    let q = Point(1.0, 2.0)\n    mutate(q)\n",
+            "q", "mut",
+        );
+    }
+
+    #[test]
+    fn let_into_mut_collection_param_is_rejected() {
+        assert_rejected(
+            "def fill(mut [int] b):\n    b.push(1)\ndef main():\n    let buf = [1]\n    fill(buf)\n",
+            "buf", "mut",
+        );
+    }
+
+    #[test]
+    fn var_satisfies_mut_param() {
+        assert_ok("struct Point:\n    var float x\n    var float y\ndef mutate(mut Point p):\n    p.x = 7.0\ndef main():\n    var p = Point(1.0, 2.0)\n    mutate(p)\n");
+    }
+
+    #[test]
+    fn var_satisfies_var_param() {
+        assert_ok("def reseat(var int x):\n    x = 9\ndef main():\n    var n = 5\n    reseat(n)\n");
+    }
+
+    #[test]
+    fn var_mut_satisfies_var_struct_param() {
+        assert_ok("struct Point:\n    var float x\n    var float y\ndef reseat(var Point p):\n    p = Point(0.0, 0.0)\ndef main():\n    var mut p = Point(1.0, 2.0)\n    reseat(p)\n");
+    }
+
+    #[test]
+    fn mut_satisfies_mut_param() {
+        assert_ok("struct Point:\n    var float x\n    var float y\ndef mutate(mut Point p):\n    p.x = 7.0\ndef main():\n    mut p = Point(1.0, 2.0)\n    mutate(p)\n");
+    }
+
+    #[test]
+    fn let_into_let_param_is_fine() {
+        assert_ok("def show(Point p):\n    print p.x\nstruct Point:\n    float x\n    float y\ndef main():\n    let p = Point(1.0, 2.0)\n    show(p)\n");
+    }
+
+    #[test]
+    fn let_into_mut_struct_method_param_is_rejected() {
+        assert_rejected(
+            "struct Box:\n    var int value = 0\n    def set_from(mut Box other):\n        value = other.value\ndef main():\n    let b1 = Box(5)\n    mut b2 = Box(0)\n    b2.set_from(b1)\n",
+            "b1", "mut",
+        );
+    }
+
+    #[test]
+    fn mut_satisfies_mut_struct_method_param() {
+        assert_ok("struct Box:\n    var int value = 0\n    def set_from(mut Box other):\n        value = other.value\ndef main():\n    mut b1 = Box(5)\n    mut b2 = Box(0)\n    b2.set_from(b1)\n");
+    }
+
+    #[test]
+    fn non_variable_argument_is_never_flagged() {
+        // Only a bare variable argument is checked — a field, index, or call-result
+        // argument is never guessed at.
+        assert_ok("struct Box:\n    var int value = 0\ndef fill(mut [int] b):\n    b.push(1)\ndef main():\n    mut Box h = Box(0)\n    fill([1])\n");
+    }
+
+    #[test]
+    fn labeled_argument_is_matched_by_name() {
+        assert_rejected(
+            "def mutate(var int first, int second):\n    first += second\ndef main():\n    let n = 1\n    mutate(second = 2, first = n)\n",
+            "n", "var",
+        );
     }
 }
 
