@@ -14,6 +14,22 @@ use super::Transpiler;
 use super::helpers::*;
 use crate::ast_walk::Walker;
 
+/// What a `let`-bound `query single/first/any (mut T, ...)` fetch needs written back to
+/// `__world` once its enclosing block is done with it — see `Transpiler::collect_ecs_fetch_writebacks`.
+/// The matched entity is captured once, right where the `let` itself is (re-)emitted (see
+/// `Transpiler::emit_ecs_ready_stmts`), into a hidden `__wbe_<let_name>` variable that the
+/// write-back reuses directly — never a second query, which could resolve to a different
+/// entity (or none) if the block's own mutation changes whether the entity still matches
+/// the `where` clause.
+pub(crate) struct EcsFetchWriteback {
+    let_name: String,
+    kind: EcsFetchKind,
+    where_clause: Option<QueryWhereClause>,
+    with_names: Vec<String>,
+    /// (expression reading the bound variable's mutated component slot, component name).
+    fields: Vec<(String, String)>,
+}
+
 #[derive(Default)]
 struct AmbientUsage {
     has_time: bool,
@@ -1366,6 +1382,120 @@ impl Transpiler {
         base
     }
 
+    /// Scans `stmts` — a single statement list, not recursed into nested blocks (an `if`/`while`/
+    /// `for`/`match` arm reached through `emit_body`/`emit_loop_body` scans its own body itself
+    /// when it is emitted) — for a `let` bound to a non-optional Boring-ECS `query single/first/any`
+    /// fetch with at least one `mut` component, and returns what each one needs written back to
+    /// `__world` once its binding's enclosing block is done with it (the `.value`/components a
+    /// `query all`/for-loop-sugar fetch keeps live through `__entity` for its own loop body instead;
+    /// this only covers the one-shot "fetch a value, mutate the local, lose track of the entity"
+    /// case — see docs/book.md's ECS reference for why `'observed` doesn't apply here).
+    pub(crate) fn collect_ecs_fetch_writebacks(&self, stmts: &[Stmt]) -> Vec<EcsFetchWriteback> {
+        let mut out = Vec::new();
+        for stmt in stmts {
+            let Stmt::Let(l) = stmt else { continue };
+            let Some(val) = &l.value else { continue };
+            let ExprKind::EcsFetch(fetch) = &val.kind else { continue };
+            if fetch.is_optional || !matches!(
+                fetch.kind,
+                EcsFetchKind::Single | EcsFetchKind::First | EcsFetchKind::Any
+            ) {
+                continue;
+            }
+            let mut with_names = Vec::new();
+            let mut fields = Vec::new();
+            for (idx, c) in fetch.components.iter().enumerate() {
+                let Some(n) = c.ty.name() else { continue };
+                if !c.is_option && n != "Entity" {
+                    with_names.push(n.to_string());
+                }
+                if c.is_mut && n != "Entity" {
+                    let field_access = if fetch.components.len() == 1 {
+                        l.name.clone()
+                    } else {
+                        format!("{}.{}", l.name, idx)
+                    };
+                    fields.push((field_access, n.to_string()));
+                }
+            }
+            if !fields.is_empty() {
+                out.push(EcsFetchWriteback {
+                    let_name: l.name.clone(),
+                    kind: fetch.kind,
+                    where_clause: fetch.where_clause.clone(),
+                    with_names,
+                    fields,
+                });
+            }
+        }
+        out
+    }
+
+    /// The entity-finding subexpression for a non-optional `query single/first/any` fetch —
+    /// the same not-found/multi-match diagnostics `emit_boring_ecs_fetch` inlines into its own
+    /// projection closure, factored out so a write-back-needing `let` (see `emit_ecs_ready_stmts`)
+    /// can capture that SAME entity once, up front, instead of re-deriving it later.
+    fn boring_ecs_fetch_entity_expr(
+        &self,
+        kind: EcsFetchKind,
+        where_clause: &Option<QueryWhereClause>,
+        with_names: &[String],
+    ) -> String {
+        let q_expr = Self::boring_ecs_query_expr(where_clause, with_names);
+        match kind {
+            EcsFetchKind::Single => {
+                if self.ecs_query_throws {
+                    format!("{{ let __es = {q_expr}; if __es.is_empty() {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"query single: no matching entity found\")); }} if __es.len() > 1 {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"query single: expected at most one matching entity, found multiple\")); }} __es.into_iter().next().unwrap() }}")
+                } else {
+                    format!("{{ let __es = {q_expr}; if __es.is_empty() {{ panic!(\"query single: no matching entity found\"); }} if __es.len() > 1 {{ panic!(\"query single: expected at most one matching entity, found multiple\"); }} __es.into_iter().next().unwrap() }}")
+                }
+            }
+            EcsFetchKind::First | EcsFetchKind::Any => {
+                if self.ecs_query_throws {
+                    format!("{q_expr}.into_iter().next().ok_or_else(|| Box::<dyn std::error::Error + Send + Sync>::from(\"no matching entity found\"))?")
+                } else {
+                    format!("{q_expr}.into_iter().next().expect(\"no matching entity found\")")
+                }
+            }
+            EcsFetchKind::All => q_expr,
+        }
+    }
+
+    /// Emits `stmts`, rewriting each `let` `collect_ecs_fetch_writebacks` flagged in `writebacks`
+    /// to first capture its matched entity into a hidden `__wbe_<name>` variable, then re-emitting
+    /// the `let` itself through the ordinary `Stmt::Let` pipeline (so it keeps its usual mut/type
+    /// handling) with `ecs_fetch_entity_override` set, so `emit_boring_ecs_fetch` projects straight
+    /// off that captured entity instead of querying again.
+    pub(crate) fn emit_ecs_ready_stmts(&mut self, stmts: &[Stmt], writebacks: &[EcsFetchWriteback]) {
+        for stmt in stmts {
+            if let Stmt::Let(l) = stmt {
+                if let Some(wb) = writebacks.iter().find(|w| w.let_name == l.name) {
+                    let entity_var = format!("__wbe_{}", l.name);
+                    let entity_expr = self.boring_ecs_fetch_entity_expr(wb.kind, &wb.where_clause, &wb.with_names);
+                    self.line(&format!("let {entity_var} = {entity_expr};"));
+                    *self.ecs_fetch_entity_override.borrow_mut() = Some(entity_var);
+                    self.emit_stmt(stmt, false);
+                    *self.ecs_fetch_entity_override.borrow_mut() = None;
+                    continue;
+                }
+            }
+            self.emit_stmt(stmt, false);
+        }
+    }
+
+    /// Emits the write-back code `collect_ecs_fetch_writebacks` found is needed, reusing the
+    /// entity each one's `let` already captured in `emit_ecs_ready_stmts` (never a second query).
+    pub(crate) fn emit_ecs_fetch_writebacks(&mut self, writebacks: &[EcsFetchWriteback]) {
+        for wb in writebacks {
+            let entity_var = format!("__wbe_{}", wb.let_name);
+            for (field_access, cname) in &wb.fields {
+                self.line(&format!(
+                    "__world.insertComponent(&{entity_var}, Arc::<str>::from(\"{cname}\"), (Arc::new({field_access}.clone()) as Arc<dyn Component>));"
+                ));
+            }
+        }
+    }
+
     pub(crate) fn emit_boring_ecs_fn(&mut self, f: &FnDecl, self_type: Option<&str>) {
         let fn_name = match (self_type, f.name.as_str()) {
             (Some(st), n) => format!("{}_{}", camel_to_snake(st), camel_to_snake(n)),
@@ -1575,9 +1705,9 @@ impl Transpiler {
                 Walker { expr: &mut on_expr, stmt: &mut on_stmt }.stmts(&mut body);
             }
 
-            for stmt in &body {
-                self.emit_stmt(stmt, false);
-            }
+            let fetch_writebacks = self.collect_ecs_fetch_writebacks(&body);
+            self.emit_ecs_ready_stmts(&body, &fetch_writebacks);
+            self.emit_ecs_fetch_writebacks(&fetch_writebacks);
 
             if let Some(st) = self_type {
                 if f.mutating {
@@ -1604,9 +1734,9 @@ impl Transpiler {
             self.indent -= 1;
             self.line("}");
         } else {
-            for stmt in &f.body {
-                self.emit_stmt(stmt, false);
-            }
+            let fetch_writebacks = self.collect_ecs_fetch_writebacks(&f.body);
+            self.emit_ecs_ready_stmts(&f.body, &fetch_writebacks);
+            self.emit_ecs_fetch_writebacks(&fetch_writebacks);
         }
 
         for (local_name, rust_ty, _) in &bound_res_types {

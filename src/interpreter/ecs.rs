@@ -35,9 +35,27 @@ pub struct EcsState {
     pub components: Vec<HashMap<String, Value>>,
     pub added_ticks: Vec<HashMap<String, i64>>,
     pub changed_ticks: Vec<HashMap<String, i64>>,
+    /// Inverted index: component type name -> entity ids (ascending, for `query_entities`'
+    /// existing lowest-id-first determinism) that currently carry it. Kept in lockstep with
+    /// `components` at every mutation site (`spawn_entity`, `despawn`, the `insert` entity
+    /// command) so `query_entities` can intersect the smallest matching set instead of
+    /// scanning every live entity — the `with_types` filter is the one that actually narrows
+    /// a query, `without`/`added`/`changed` stay a per-candidate check afterward.
+    pub component_index: HashMap<String, std::collections::BTreeSet<usize>>,
     pub free_ids: Vec<usize>,
     /// Resources keyed by type name or variable name.
     pub resources: HashMap<String, Value>,
+    /// `@require(Transform, Collider)` on a `@component` declaration: component type name ->
+    /// the other component type names to auto-insert whenever this one is spawned (mirrors
+    /// the transpiler's `Transpiler::component_requires`, kept so `boring run` and `boring
+    /// build` behave the same way under `--ecs boring`).
+    pub component_requires: HashMap<String, Vec<String>>,
+    /// Every `@component` struct's own declaration, kept so a required component can be
+    /// freshly instantiated at each spawn (`instantiate_default_struct` needs the decl, and
+    /// re-running it per spawn — rather than caching one `Value` — matters: a cached
+    /// `Value::Object` is an `Rc<RefCell<_>>`, so cloning it would alias every entity's
+    /// auto-inserted component onto the same shared object).
+    pub component_decls: HashMap<String, StructDecl>,
     /// Maps `@resource` variable name (e.g. "score") to its resource key if different.
     pub resource_var_names: HashSet<String>,
     pub pending_despawns: Vec<usize>,
@@ -80,6 +98,7 @@ impl EcsState {
         for (ty, val) in comps {
             self.components[idx].insert(ty.clone(), val);
             self.added_ticks[idx].insert(ty.clone(), self.tick);
+            self.component_index.entry(ty.clone()).or_default().insert(idx);
             self.changed_ticks[idx].insert(ty, self.tick);
         }
         self.make_entity_value(idx)
@@ -100,6 +119,11 @@ impl EcsState {
         if idx < self.alive.len() && self.alive[idx] {
             self.alive[idx] = false;
             self.generations[idx] += 1;
+            for ty in self.components[idx].keys() {
+                if let Some(set) = self.component_index.get_mut(ty) {
+                    set.remove(&idx);
+                }
+            }
             self.components[idx].clear();
             self.added_ticks[idx].clear();
             self.changed_ticks[idx].clear();
@@ -128,32 +152,64 @@ impl EcsState {
         changed_types: &[String],
     ) -> Vec<usize> {
         let mut out = Vec::new();
-        for idx in 0..self.alive.len() {
-            if !self.alive[idx] {
-                continue;
+        // `with_types` is what actually narrows a query — a tag/component only a handful of
+        // entities carry. Intersecting the smallest such index (ascending, so output order
+        // matches the old full scan's lowest-id-first order) avoids walking every live entity
+        // just to query a few of them. `without`/`added`/`changed` stay a per-candidate check:
+        // they only ever shrink the already-narrowed candidate set further.
+        if with_types.is_empty() {
+            for idx in 0..self.alive.len() {
+                if self.alive[idx]
+                    && self.entity_matches_filters(idx, with_types, without_types, added_types, changed_types)
+                {
+                    out.push(idx);
+                }
             }
-            let comps = &self.components[idx];
-            if !with_types.iter().all(|t| comps.contains_key(t)) {
-                continue;
-            }
-            if without_types.iter().any(|t| comps.contains_key(t)) {
-                continue;
-            }
-            if !added_types
-                .iter()
-                .all(|t| self.added_ticks[idx].get(t).copied() == Some(self.tick))
+            return out;
+        }
+        let smallest = with_types
+            .iter()
+            .min_by_key(|t| self.component_index.get(t.as_str()).map_or(0, |s| s.len()));
+        let Some(smallest) = smallest else { return out };
+        let Some(candidates) = self.component_index.get(smallest.as_str()) else { return out };
+        for &idx in candidates {
+            if self.alive[idx]
+                && self.entity_matches_filters(idx, with_types, without_types, added_types, changed_types)
             {
-                continue;
+                out.push(idx);
             }
-            if !changed_types
-                .iter()
-                .all(|t| self.changed_ticks[idx].get(t).copied() == Some(self.tick))
-            {
-                continue;
-            }
-            out.push(idx);
         }
         out
+    }
+
+    fn entity_matches_filters(
+        &self,
+        idx: usize,
+        with_types: &[String],
+        without_types: &[String],
+        added_types: &[String],
+        changed_types: &[String],
+    ) -> bool {
+        let comps = &self.components[idx];
+        if !with_types.iter().all(|t| comps.contains_key(t)) {
+            return false;
+        }
+        if without_types.iter().any(|t| comps.contains_key(t)) {
+            return false;
+        }
+        if !added_types
+            .iter()
+            .all(|t| self.added_ticks[idx].get(t).copied() == Some(self.tick))
+        {
+            return false;
+        }
+        if !changed_types
+            .iter()
+            .all(|t| self.changed_ticks[idx].get(t).copied() == Some(self.tick))
+        {
+            return false;
+        }
+        true
     }
 
     pub fn advance_tick(&mut self) {
@@ -369,6 +425,12 @@ impl Interpreter {
         }
         for item in &program.items {
             match item {
+                Item::Struct(s) if s.is_component => {
+                    self.ecs.component_decls.insert(s.name.clone(), s.clone());
+                    if let Some(attr) = s.attrs.iter().find(|a| a.name == "require") {
+                        self.ecs.component_requires.insert(s.name.clone(), attr.args.clone());
+                    }
+                }
                 Item::Struct(s) if s.is_resource || s.is_game => {
                     if !self.ecs.resources.contains_key(&s.name) {
                         if let Ok(val) = self.instantiate_default_struct(s) {
@@ -435,6 +497,30 @@ impl Interpreter {
             fields.push((f.name.clone(), val));
         }
         Ok(make_object(s.name.clone(), fields))
+    }
+
+    /// `@require(...)` (see `EcsState::component_requires`): for every component name already
+    /// in `comps`, auto-insert whatever it declares as required and isn't already present —
+    /// following the chain transitively (a required component can itself require more).
+    /// A fresh instance is built per spawn (never a cached `Value` — see the field doc on
+    /// `component_decls` for why cloning one would be wrong).
+    fn expand_required_components(&mut self, comps: &mut Vec<(String, Value)>) -> Result<(), Signal> {
+        let mut seen: HashSet<String> = comps.iter().map(|(n, _)| n.clone()).collect();
+        let mut queue: Vec<String> = comps.iter().map(|(n, _)| n.clone()).collect();
+        while let Some(name) = queue.pop() {
+            let Some(reqs) = self.ecs.component_requires.get(&name).cloned() else { continue };
+            for req in reqs {
+                if !seen.insert(req.clone()) {
+                    continue;
+                }
+                if let Some(decl) = self.ecs.component_decls.get(&req).cloned() {
+                    let val = self.instantiate_default_struct(&decl)?;
+                    comps.push((req.clone(), val));
+                }
+                queue.push(req);
+            }
+        }
+        Ok(())
     }
 
     fn sync_time_resource(&mut self) {
@@ -1081,6 +1167,9 @@ impl Interpreter {
                 for arg in args {
                     flatten_spawn_arg(arg.clone(), &mut comps);
                 }
+                if let Err(sig) = self.expand_required_components(&mut comps) {
+                    return Some(Err(sig));
+                }
                 let entity_val = self.ecs.spawn_entity(comps);
                 let eid = match &entity_val {
                     Value::Object(o) => o.borrow().fields.first().and_then(|(_, v)| match v {
@@ -1163,7 +1252,17 @@ impl Interpreter {
                 }
                 if idx < self.ecs.alive.len() && self.ecs.alive[idx] {
                     for (ty, val) in comps {
+                        // Mirror `World.insertComponent` (stdlib/ecs.br): a component the
+                        // entity didn't already have is newly "added" this tick (so
+                        // `where added T` fires), not just "changed" — this `already` guard
+                        // was missing here, so a late `commands.entity(e).insert(...)` never
+                        // satisfied `added T`, even on its very first insertion.
+                        let already = self.ecs.components[idx].contains_key(&ty);
                         self.ecs.components[idx].insert(ty.clone(), val);
+                        if !already {
+                            self.ecs.added_ticks[idx].insert(ty.clone(), self.ecs.tick);
+                            self.ecs.component_index.entry(ty.clone()).or_default().insert(idx);
+                        }
                         self.ecs.changed_ticks[idx].insert(ty, self.ecs.tick);
                     }
                 }

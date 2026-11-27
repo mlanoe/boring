@@ -414,14 +414,17 @@ impl Transpiler {
                         self.line(&format!("let {v} = __entity.clone();"));
                     }
                 }
-                for stmt in &s.body {
-                    self.emit_stmt(stmt, false);
-                }
+                // A `query single/first/any (mut T)` fetch declared directly in this loop's
+                // own body is a second, independent entity — not `__entity` above — so it
+                // needs its own write-back alongside this loop's binder components.
+                let fetch_writebacks = self.collect_ecs_fetch_writebacks(&s.body);
+                self.emit_ecs_ready_stmts(&s.body, &fetch_writebacks);
                 for (v, name) in mut_writebacks {
                     self.line(&format!(
                         "__world.insertComponent(&__entity, Arc::<str>::from(\"{name}\"), (Arc::new({v}.clone()) as Arc<dyn Component>));"
                     ));
                 }
+                self.emit_ecs_fetch_writebacks(&fetch_writebacks);
                 self.indent -= 1;
                 self.line("}");
                 self.known_local_vars = saved_locals;

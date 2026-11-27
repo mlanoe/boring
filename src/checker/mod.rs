@@ -1586,6 +1586,24 @@ impl Checker {
     }
 
     fn check_struct(&mut self, s: &StructDecl) {
+        // `@require(...)` (native ECS, docs/ecs.md): declares other component types to
+        // auto-insert whenever this one is spawned — mirrors real Bevy's own `#[require(...)]`,
+        // which is likewise only legal on a `#[derive(Component)]` type.
+        if let Some(attr) = s.attrs.iter().find(|a| a.name == "require") {
+            if !s.is_component {
+                self.errors.push(CheckError::at(
+                    format!("`@require` is only legal on a `@component` type, but '{}' is not one", s.name),
+                    attr.line,
+                    attr.col,
+                ));
+            } else if attr.args.is_empty() {
+                self.errors.push(CheckError::at(
+                    "`@require` needs at least one component type (`@require(Transform)`)".to_string(),
+                    attr.line,
+                    attr.col,
+                ));
+            }
+        }
         if s.is_view {
             self.check_view_decl(s);
         }

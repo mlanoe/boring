@@ -240,15 +240,17 @@ for entity, Transform collider_trans, Brick? maybe_brick where Collider:
 
 ---
 
-## 8. Archetype and Value Filtering: `where`
+## 8. Archetype Filtering: `where`
 
-The `where` clause defines fine-grained constraints on archetypes and values:
+The `where` clause defines fine-grained constraints on archetypes:
 * **Component presence**: `where Player` $\rightarrow$ `With<Player>`
 * **Component absence**: `where not Frozen` $\rightarrow$ `Without<Frozen>`
-* **Boolean combinations**: `where Player and not (Frozen or Stunned)`
+* **Conjunction**: `where Player and not Frozen` — any number of presence/absence/added/changed terms, implicitly AND'ed together.
 * **Change detection**: `where changed Transform` $\rightarrow$ `Changed<Transform>`
 * **Addition detection**: `where added Enemy` $\rightarrow$ `Added<Enemy>`
-* **Value filtering**: `where h.current <= 0` $\rightarrow$ condition evaluated at the start of each entity iteration step.
+
+> [!NOTE]
+> `where` is conjunctive only today: no `or`, no parenthesized grouping (`not (Frozen or Stunned)`), and no value-based conditions (`where h.current <= 0`). Filter on component presence/absence/added/changed here, and check values with an ordinary `if` once inside the system body.
 
 ---
 

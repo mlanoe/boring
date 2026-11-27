@@ -274,6 +274,144 @@ fn advanced_ecs_features_work_in_interpreter_and_transpiler() {
 }
 
 #[test]
+fn late_insert_via_entity_commands_satisfies_added_filter_same_tick() {
+    // `commands.entity(e).insert(X)` used to never mark `X` as "added" in the interpreter
+    // (only "changed"), unlike a fresh `commands.spawn((X(),))` or the transpiler's own
+    // `World.insertComponent` — so `where added X` never fired after a late insert, even on
+    // its very first tick. Fixed by guarding `added_ticks` behind the same "did this entity
+    // already have the component" check `World.insertComponent` (stdlib/ecs.br) uses.
+    let dir = std::env::temp_dir().join(format!("boring_ecs_late_insert_added_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("li.br");
+    std::fs::write(
+        &file,
+        r#"
+@component
+data Tracked:
+    pass
+
+@component
+data Buffed:
+    pass
+
+@resource
+data SimState:
+    var int frame = 0
+
+@game
+data LateInsertGame:
+    string title = "LI"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Tracked(),))
+
+@schedule(Update)
+def tick(mut SimState sim):
+    sim.frame += 1
+
+@schedule(Update)
+@after(tick)
+def apply_buff(SimState sim):
+    if sim.frame == 2:
+        let e = query first (Entity) where Tracked
+        commands.entity(e).insert(Buffed())
+
+@schedule(PostUpdate)
+def report(SimState sim):
+    let newly_buffed = query (Buffed) where added Buffed
+    print("f={sim.frame} newly_buffed={newly_buffed.count()}")
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "3")
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run late-insert-added sim");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        vec!["f=1 newly_buffed=0", "f=2 newly_buffed=1", "f=3 newly_buffed=0"]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn despawn_via_entity_commands_removes_entity_from_later_queries() {
+    // `commands.entity(e).despawn()` on an entity captured from a `query first` fetch (rather
+    // than from a `for entity, ...:` loop binder, the only shape exercised elsewhere) — checks
+    // the despawned entity stops matching any query the very next frame, while a second,
+    // untouched entity is unaffected throughout.
+    let dir = std::env::temp_dir().join(format!("boring_ecs_despawn_entity_cmd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("de.br");
+    std::fs::write(
+        &file,
+        r#"
+@component
+data Tracked:
+    pass
+
+@component
+data Doomed:
+    pass
+
+@resource
+data SimState:
+    var int frame = 0
+
+@game
+data DespawnGame:
+    string title = "DE"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Tracked(), Doomed()))
+    commands.spawn((Tracked(),))
+
+@schedule(Update)
+def tick(mut SimState sim):
+    sim.frame += 1
+
+@schedule(Update)
+@after(tick)
+def reap(SimState sim):
+    if sim.frame == 1:
+        let e = query first (Entity) where Doomed
+        commands.entity(e).despawn()
+
+@schedule(PostUpdate)
+def report(SimState sim):
+    let alive = query (Tracked) where Tracked
+    print("f={sim.frame} alive={alive.count()}")
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "3")
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run despawn-via-entity-commands sim");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        vec!["f=1 alive=1", "f=2 alive=1", "f=3 alive=1"]
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn breakout_boring_runs_headless_in_interpreter() {
     let breakout = std::path::Path::new("../breakout-boring/boring/breakout.br");
     if !breakout.exists() {
@@ -395,6 +533,398 @@ def report(SimState sim):
             "f=3 score=1 hits=1 vy=-100.0 brick=false",
         ]
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mutable_first_any_and_nested_query_fetches_write_back() {
+    // `query single (mut T)` at the top level of a system body already wrote its
+    // mutation back to `__world`; `query first`/`query any` did not, and neither did
+    // a `query single/first/any (mut T)` fetch declared inside a nested `if` block —
+    // both mutations were silently dropped. Exercises all three gaps together.
+    let dir = std::env::temp_dir().join(format!("boring_ecs_fetch_writeback_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("wb.br");
+    std::fs::write(
+        &file,
+        r#"
+@component
+data TrackedA:
+    pass
+
+@component
+data TrackedB:
+    pass
+
+@component
+data TrackedC:
+    pass
+
+@component
+data CounterA:
+    var int n = 0
+
+@component
+data CounterB:
+    var int n = 0
+
+@component
+data CounterC:
+    var int n = 0
+
+@resource
+data SimState:
+    var int frame = 0
+
+@game
+data WBGame:
+    string title = "WB"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((TrackedA(), CounterA(n = 0)))
+    commands.spawn((TrackedB(), CounterB(n = 0)))
+    commands.spawn((TrackedC(), CounterC(n = 0)))
+
+@schedule(Update)
+def tick(mut SimState sim):
+    sim.frame += 1
+
+@schedule(Update)
+@after(tick)
+def bump_first(mut SimState sim):
+    mut a = query first (mut CounterA) where TrackedA
+    a.n += 1
+
+@schedule(Update)
+@after(tick)
+def bump_any(mut SimState sim):
+    mut b = query any (mut CounterB) where TrackedB
+    b.n += 1
+
+@schedule(Update)
+@after(tick)
+def bump_nested(SimState sim):
+    if sim.frame >= 2:
+        mut c = query first (mut CounterC) where TrackedC
+        c.n += 1
+
+@schedule(PostUpdate)
+def report(SimState sim):
+    let a = query single (CounterA) where TrackedA
+    let b = query single (CounterB) where TrackedB
+    let c = query single (CounterC) where TrackedC
+    print("f={sim.frame} a={a.n} b={b.n} c={c.n}")
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "3")
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run fetch-writeback sim");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    assert_eq!(
+        lines,
+        vec![
+            "f=1 a=1 b=1 c=0",
+            "f=2 a=2 b=2 c=1",
+            "f=3 a=3 b=3 c=2",
+        ]
+    );
+
+    // The interpreter above (`boring run`) never exercises the transpiler's own write-back
+    // codegen (`Transpiler::collect_ecs_fetch_writebacks`/`emit_ecs_fetch_writebacks`) — only
+    // `boring build` does. Check the generated Rust directly: each of the three bodies must
+    // capture its matched entity (`__wbe_<let name>`) once and `insertComponent` its mutated
+    // counter straight through it (no re-query), and `bump_nested`'s write-back must land
+    // *inside* the `if` block (same scope as the `let`), not after it.
+    let build_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--emit-rust", "wb.br"])
+        .output()
+        .expect("failed to emit rust for fetch-writeback sim");
+    assert!(build_out.status.success(), "build stderr: {}", String::from_utf8_lossy(&build_out.stderr));
+    let rs = String::from_utf8_lossy(&build_out.stdout);
+    for (fn_name, let_name, ty) in [
+        ("bump_first", "a", "CounterA"),
+        ("bump_any", "b", "CounterB"),
+        ("bump_nested", "c", "CounterC"),
+    ] {
+        let fn_start = rs.find(&format!("pub fn {fn_name}(")).unwrap_or_else(|| panic!("missing fn {fn_name}:\n{rs}"));
+        let fn_end = rs[fn_start..].find("\n}\n").map(|i| fn_start + i).unwrap_or(rs.len());
+        let fn_src = &rs[fn_start..fn_end];
+        assert!(
+            fn_src.contains(&format!("let __wbe_{let_name} = ")),
+            "{fn_name} should capture its matched entity once:\n{fn_src}"
+        );
+        assert!(
+            fn_src.contains(&format!("insertComponent(&__wbe_{let_name}, Arc::<str>::from(\"{ty}\")")),
+            "{fn_name} should write {ty} back to __world through its captured entity:\n{fn_src}"
+        );
+    }
+    let nested_start = rs.find("pub fn bump_nested(").expect("missing fn bump_nested");
+    let nested_src = &rs[nested_start..];
+    let if_pos = nested_src.find("if (sim.frame").expect("missing nested if in bump_nested");
+    let writeback_pos = nested_src.find("insertComponent(&__wbe_c, Arc::<str>::from(\"CounterC\")").expect("missing CounterC writeback");
+    let if_close_pos = nested_src[if_pos..].find("\n    }\n").map(|i| if_pos + i).unwrap_or(nested_src.len());
+    assert!(
+        writeback_pos > if_pos && writeback_pos < if_close_pos,
+        "CounterC write-back must be inside the nested `if` block, same scope as the `let`:\n{nested_src}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn writeback_never_requeries_even_when_a_second_entity_would_also_match() {
+    // The write-back used to re-run the SAME query (`with`/`without` from the fetch's own
+    // `where` clause) to find where to write a mutated component back — if a second entity
+    // started matching that same query between the fetch and the write-back (spawned, or
+    // simply always present), the re-query could silently write to the wrong entity instead of
+    // the one actually fetched. Fixed by capturing the entity once, at the fetch, and reusing
+    // it directly for the write-back — never re-querying. Two `Tracked` entities exist up
+    // front here specifically so a re-query (`query first ... where Tracked`) would not
+    // reliably land back on the one `bump` actually fetched.
+    let dir = std::env::temp_dir().join(format!("boring_ecs_writeback_no_requery_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("nr.br");
+    std::fs::write(
+        &file,
+        r#"
+@component
+data Tracked:
+    pass
+
+@component
+data Counter:
+    var int n = 0
+
+@resource
+data SimState:
+    var int frame = 0
+
+@game
+data NoRequeryGame:
+    string title = "NR"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Tracked(), Counter(n = 0)))
+    commands.spawn((Tracked(), Counter(n = 100)))
+
+@schedule(Update)
+def tick(mut SimState sim):
+    sim.frame += 1
+
+@schedule(Update)
+@after(tick)
+def bump():
+    mut c = query first (mut Counter) where Tracked
+    c.n += 1
+
+@schedule(PostUpdate)
+def report(SimState sim):
+    let counters = query all (Counter) where Tracked
+    print("f={sim.frame} c0={counters[0].n} c1={counters[1].n}")
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "3")
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run no-requery write-back sim");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    // `query first` always resolves to the lowest-index `Tracked` entity (counter 0 here),
+    // on both the interpreter path above and the transpiler path checked below — so the
+    // mutation must land only on it, every frame, never touching the second counter (100).
+    assert_eq!(
+        lines,
+        vec!["f=1 c0=1 c1=100", "f=2 c0=2 c1=100", "f=3 c0=3 c1=100"]
+    );
+
+    // The interpreter above never exercises the transpiler's own write-back codegen (mutations
+    // on a live `Rc<RefCell<_>>`-backed component in the interpreter persist without any
+    // explicit write-back step at all) — only `boring build` does. Check the generated Rust
+    // directly: `bump` must capture its entity once (`__wbe_c`) and write back through it
+    // directly, with no second `queryEntities` call.
+    let build_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--emit-rust", "nr.br"])
+        .output()
+        .expect("failed to emit rust for no-requery sim");
+    assert!(build_out.status.success(), "build stderr: {}", String::from_utf8_lossy(&build_out.stderr));
+    let rs = String::from_utf8_lossy(&build_out.stdout);
+    let fn_start = rs.find("pub fn bump(").expect("missing fn bump");
+    let fn_end = rs[fn_start..].find("\n}\n").map(|i| fn_start + i).unwrap_or(rs.len());
+    let fn_src = &rs[fn_start..fn_end];
+    assert_eq!(
+        fn_src.matches("queryEntities(").count(),
+        1,
+        "bump should query exactly once (fetch only, no second query for write-back):\n{fn_src}"
+    );
+    assert!(
+        fn_src.contains("insertComponent(&__wbe_c, Arc::<str>::from(\"Counter\")"),
+        "bump should write Counter back through its captured entity:\n{fn_src}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const REQUIRE_PROGRAM: &str = r#"
+@component
+data Transform:
+    var float x = 0.0
+
+@component
+data Collider:
+    pass
+
+@require(Transform, Collider)
+@component
+data Wall:
+    pass
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Wall(),))
+
+@schedule(PostUpdate)
+def report():
+    let w = query single (Transform) where Wall
+    let c = query any where Collider
+    print("x={w.x} collider={c}")
+"#;
+
+#[test]
+fn query_single_distinguishes_no_match_from_multi_match_panics() {
+    // `query single (mut T)` used to panic with the SAME `assert_eq!` message whether zero or
+    // several entities matched, unlike the interpreter (which already has two distinct
+    // messages). Compiled code now matches: one panic for "no matching entity", a different
+    // one for "found multiple" — checked directly in the generated Rust.
+    let dir = std::env::temp_dir().join(format!("boring_ecs_single_messages_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sg.br");
+    std::fs::write(
+        &file,
+        r#"
+@component
+data Tracked:
+    pass
+
+@game
+data SingleMsgGame:
+    string title = "SG"
+
+@schedule(Update)
+def check():
+    let t = query single (Tracked) where Tracked
+    print("{t}")
+"#,
+    )
+    .unwrap();
+
+    let build_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--emit-rust", "sg.br"])
+        .output()
+        .expect("failed to emit rust for single-message check");
+    assert!(build_out.status.success(), "build stderr: {}", String::from_utf8_lossy(&build_out.stderr));
+    let rs = String::from_utf8_lossy(&build_out.stdout);
+    assert!(
+        rs.contains("query single: no matching entity found"),
+        "expected a distinct no-match message:\n{rs}"
+    );
+    assert!(
+        rs.contains("query single: expected at most one matching entity, found multiple"),
+        "expected a distinct multi-match message:\n{rs}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn require_attribute_auto_inserts_missing_components_on_both_backends() {
+    // `@require(Transform, Collider)` on a `@component` replaces the old hardcoded
+    // Mesh2d/Sprite/Camera2d/Wall -> Transform/Collider check in emit_expr.rs: spawning
+    // `(Wall(),)` alone must still end up with Transform and Collider too, driven by the
+    // declared attribute instead of a name the transpiler used to hardcode.
+    let dir = std::env::temp_dir().join(format!("boring_ecs_require_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("req.br");
+    std::fs::write(&file, REQUIRE_PROGRAM).unwrap();
+
+    // Interpreter (`boring run`) — confirms the spawned entity really carries both
+    // auto-inserted components, not just that the generated Rust mentions them.
+    let interp_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run require program in interpreter");
+    assert!(interp_out.status.success(), "interp stderr: {}", String::from_utf8_lossy(&interp_out.stderr));
+    assert_eq!(String::from_utf8_lossy(&interp_out.stdout).trim(), "x=0 collider=true");
+
+    // `--ecs boring` transpiler: generalized `component_requires` lookup (emit_expr.rs).
+    let boring_build = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--emit-rust", "req.br"])
+        .output()
+        .expect("failed to build require program (boring backend)");
+    assert!(boring_build.status.success(), "build stderr: {}", String::from_utf8_lossy(&boring_build.stderr));
+    let boring_rs = String::from_utf8_lossy(&boring_build.stdout);
+    assert!(
+        boring_rs.contains("insertComponent(&__e, Arc::<str>::from(\"Transform\")")
+            && boring_rs.contains("insertComponent(&__e, Arc::<str>::from(\"Collider\")"),
+        "expected Transform and Collider auto-inserted on spawn:\n{boring_rs}"
+    );
+
+    // `--ecs bevy`: real Bevy's own native `#[require(...)]`, emitted verbatim.
+    let bevy_build = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "bevy", "--emit-rust", "req.br"])
+        .output()
+        .expect("failed to build require program (bevy backend)");
+    assert!(bevy_build.status.success(), "build stderr: {}", String::from_utf8_lossy(&bevy_build.stderr));
+    let bevy_rs = String::from_utf8_lossy(&bevy_build.stdout);
+    assert!(bevy_rs.contains("#[require(Transform, Collider)]"), "expected native Bevy #[require(...)]:\n{bevy_rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn require_attribute_rejected_without_component() {
+    let dir = std::env::temp_dir().join(format!("boring_ecs_require_bad_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("bad.br");
+    std::fs::write(
+        &file,
+        r#"
+@require(Transform)
+pub struct NotAComponent:
+    pass
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run boring build");
+    assert!(!out.status.success(), "expected a checker error, got success");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("`@require` is only legal on a `@component` type"), "stderr: {stderr}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

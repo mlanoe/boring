@@ -124,6 +124,7 @@ pub struct Transform as Component:
     type req Transform from_translation(Vec3 t):
         Transform(translation = t, scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
 
+@require(Transform)
 pub struct Sprite as Component:
     pub var mut Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
     pub var mut Vec2? custom_size = nil
@@ -134,9 +135,11 @@ pub struct Sprite as Component:
     type req Sprite from_color(Color c, Vec2 size):
         Sprite(color = c, custom_size = size)
 
+@require(Transform)
 pub struct Camera2d as Component:
     pass
 
+@require(Transform)
 pub struct Camera2D as Component:
     pass
 
@@ -307,6 +310,7 @@ pub struct Assets<T> as Resource:
         next_handle += 1
         Handle<T>(id = id)
 
+@require(Transform)
 pub struct Mesh2d as Component:
     pub Handle<Mesh> mesh = Handle<Mesh>(id = 0)
 

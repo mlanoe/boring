@@ -11065,13 +11065,14 @@ if query any where Ball:
 
 ### 6. Filtering with `where`
 
-The `where` clause specifies archetype constraints and runtime value filters:
+The `where` clause specifies archetype constraints:
 - **Component presence**: `where Player` $\rightarrow$ `With<Player>`
 - **Component absence**: `where not Frozen` $\rightarrow$ `Without<Frozen>`
-- **Boolean combinations**: `where Player and not (Frozen or Stunned)`
+- **Conjunction**: `where Player and not Frozen` — any number of presence/absence/added/changed terms, implicitly AND'ed together.
 - **Change detection**: `where changed Transform` $\rightarrow$ `Changed<Transform>`
 - **Addition detection**: `where added Enemy` $\rightarrow$ `Added<Enemy>`
-- **Value expressions**: `where health.current <= 0` evaluates at the start of each entity step.
+
+`where` is conjunctive only today: no `or`, no parenthesized grouping (`not (Frozen or Stunned)`), and no value-based conditions (`where health.current <= 0`). Filter on component presence/absence/added/changed here, and check values with an ordinary `if` once inside the system body.
 
 ### 7. Ambient Context & Conflict Disambiguation
 

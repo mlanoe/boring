@@ -271,8 +271,9 @@ li { margin-bottom: 0.3rem; }
 <ol><li><strong><code>@schedule(...)</code></strong>: Configures the execution stage per frame.</li></ol>
 <p>   <em> Standard schedules: <code>Startup</code>, <code>FixedUpdate</code>, <code>Update</code> (default if omitted), <code>PostUpdate</code>, <code>Render</code>.    </em> Example: <code>@schedule(FixedUpdate)</code> for constant-timestep physics (50/60 Hz). 2. <strong><code>@state(...)</code> (or <code>@inState(...)</code>)</strong>: Restricts system execution to a specific application state.    * Example: <code>@state(GameState.Playing)</code> (lowered to <code>.run_if(in_state(GameState::Playing))</code>).</p>
 <hr>
-<h2 id="8-archetype-and-value-filtering-where">8. Archetype and Value Filtering: <code>where</code></h2>
-<p>The <code>where</code> clause defines fine-grained constraints on archetypes and values: <em> </em><em>Component presence</em><em>: <code>where Player</code> $\rightarrow$ <code>With&lt;Player&gt;</code> </em> <strong>Component absence</strong>: <code>where not Frozen</code> $\rightarrow$ <code>Without&lt;Frozen&gt;</code> <em> </em><em>Boolean combinations</em><em>: <code>where Player and not (Frozen or Stunned)</code> </em> <strong>Change detection</strong>: <code>where changed Transform</code> $\rightarrow$ <code>Changed&lt;Transform&gt;</code> <em> </em><em>Addition detection</em><em>: <code>where added Enemy</code> $\rightarrow$ <code>Added&lt;Enemy&gt;</code> </em> <strong>Value filtering</strong>: <code>where h.current &lt;= 0</code> $\rightarrow$ condition evaluated at the start of each entity iteration step.</p>
+<h2 id="8-archetype-filtering-where">8. Archetype Filtering: <code>where</code></h2>
+<p>The <code>where</code> clause defines fine-grained constraints on archetypes: <em> </em><em>Component presence</em><em>: <code>where Player</code> $\rightarrow$ <code>With&lt;Player&gt;</code> </em> <strong>Component absence</strong>: <code>where not Frozen</code> $\rightarrow$ <code>Without&lt;Frozen&gt;</code> <em> </em><em>Conjunction</em><em>: <code>where Player and not Frozen</code> — any number of presence/absence/added/changed terms, implicitly AND&#x27;ed together. </em> <strong>Change detection</strong>: <code>where changed Transform</code> $\rightarrow$ <code>Changed&lt;Transform&gt;</code> <em> </em><em>Addition detection</em>*: <code>where added Enemy</code> $\rightarrow$ <code>Added&lt;Enemy&gt;</code></p>
+<blockquote>[!NOTE] <code>where</code> is conjunctive only today: no <code>or</code>, no parenthesized grouping (<code>not (Frozen or Stunned)</code>), and no value-based conditions (<code>where h.current &lt;= 0</code>). Filter on component presence/absence/added/changed here, and check values with an ordinary <code>if</code> once inside the system body.</blockquote>
 <hr>
 <h2 id="9-ambient-context-and-conflict-disambiguation">9. Ambient Context and Conflict Disambiguation</h2>
 <p>Inside ECS systems, Boring automatically detects and injects infrastructure services (<code>time</code>, <code>input</code>, <code>commands</code>, and <code>@resource</code> variables) without cluttering the function signature.</p>
@@ -306,6 +307,44 @@ li { margin-bottom: 0.3rem; }
 <p>When <code>@game</code> is present and no explicit <code>def main()</code> exists: 1. <strong>Window Configuration</strong>: <code>WindowPlugin</code> is configured with <code>width</code>, <code>height</code>, window <code>title</code>, and <code>clear_color</code>. 2. <strong>Automatic 2D Camera</strong>: If no <code>@schedule(Startup)</code> system spawns a camera (<code>Camera2D</code> or <code>Camera3D</code>), a default 2D camera (<code>Camera2d::default()</code>) is injected. 3. <strong>Resource Registration</strong>: All <code>@resource</code> declarations and the <code>@game</code> struct itself are initialized (<code>app.init_resource::&lt;T&gt;()</code>). 4. <strong>System Scheduling</strong>:    <em> Systems decorated with <code>@schedule(Startup)</code> are added to <code>Startup</code>.    </em> Systems decorated with <code>@schedule(Update)</code> (or without schedule attributes in a <code>@game</code> project) are added to <code>Update</code>.    <em> Systems decorated with <code>@schedule(FixedUpdate)</code> are added to <code>FixedUpdate</code>.    </em> Ordering constraints are set via <code>@after(other_system)</code> or <code>@before(other_system)</code>.    <em> Event observers (<code>On&lt;Event&gt;</code> / <code>Trigger&lt;Event&gt;</code> or <code>@observer</code>) are registered via <code>app.add_observer(...)</code>. 5. </em><em>Generation of <code>build_app()</code> and <code>main()</code></em>*: The compiler synthesizes both <code>pub fn build_app() -&gt; App</code> (for headless testing and external integration) and <code>fn main() { build_app().run(); }</code>.</p>
 <h3 id="112-built-in-standard-components">11.2 Built-in Standard Components</h3>
 <ul><li><strong><code>Camera2D</code> / <code>Camera2d</code></strong>: Standard 2D camera component.</li><li><strong><code>Sprite</code></strong>: Standard 2D sprite rendering component.</li><li><strong><code>Transform</code></strong>: Direct coordinate access (<code>.x</code>, <code>.y</code>, <code>.z</code> both for reading and reassignment <code>.x = ...</code>) automatically translated to <code>.translation.x</code>, <code>.translation.y</code>, <code>.translation.z</code> while preserving Bevy&#x27;s <code>f32</code> typing.</li></ul>
+<hr>
+<h2 id="12-ecs-backends-bevy-vs-boring-pure-boring-ecs--interpreter-support">12. ECS Backends: <code>bevy</code> vs <code>boring</code> (Pure-Boring ECS &amp; Interpreter Support)</h2>
+<p>Boring supports two interchangeable ECS backends:</p>
+<table><thead><tr><th>Backend</th><th>Target</th><th>When to use</th></tr></thead><tbody><tr><td><code>bevy</code> (default in <code>boring build</code>)</td><td><code>bevy_ecs</code> / <code>bevy</code> crate</td><td>Full Bevy runtime (3D, audio, Bevy plugins, GPU rendering)</td></tr><tr><td><code>boring</code> (default in <code>boring run</code>)</td><td>Pure-Boring <code>boring.ecs</code> (<code>stdlib/ecs.br</code>)</td><td>Interpreter execution (<code>boring run</code>), headless simulation/testing, or standalone 2D software-rendered builds (<code>--window</code>) without Bevy</td></tr></tbody></table>
+<h3 id="121-selecting-a-backend">12.1 Selecting a Backend</h3>
+<p>You can choose the backend per-project in <code>boring.toml</code> or per-command via <code>--ecs</code>:</p>
+<div class="code-block" data-lang="toml"><span class="lang-label">toml</span><pre><code>[project]
+name = &quot;my_game&quot;
+version = &quot;0.1.0&quot;
+main = &quot;main.br&quot;
+ecs = &quot;boring&quot; # or &quot;bevy&quot; (default)</code></pre></div>
+<div class="code-block" data-lang="bash"><span class="lang-label">bash</span><pre><code><span class="co"># Run in the interpreter using the pure-Boring ECS</span>
+boring run --ecs boring main.br
+
+<span class="co"># Compile to Rust using the pure-Boring ECS (headless)</span>
+boring build --ecs boring --compile main.br
+
+<span class="co"># Compile to Rust with an interactive 2D window (winit + softbuffer)</span>
+boring build --ecs boring --window --compile main.br</code></pre></div>
+<p>Passing <code>--ecs bevy</code> to <code>boring run</code> on an ECS program exits with an error directing you to <code>boring build</code> or <code>--ecs boring</code>.</p>
+<h3 id="122-direct-boringecs-module-usage">12.2 Direct <code>boring.ecs</code> Module Usage</h3>
+<p>You can also import the pure-Boring ECS engine directly without <code>@game</code> or <code>@component</code> decorators:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">use</span> boring.ecs.*
+
+<span class="kw">struct</span> Position <span class="kw">as</span> Component:
+    <span class="kw">var</span> float32 x = <span class="nb">0.0</span>
+    <span class="kw">var</span> float32 y = <span class="nb">0.0</span>
+
+<span class="kw">def</span> <span class="kw">void</span> <span class="fn">main</span>() <span class="kw">throws</span>:
+    <span class="kw">mut</span> world = <span class="fn">World</span>()
+    <span class="kw">let</span> e = world.<span class="fn">spawnEmpty</span>()
+    <span class="kw">let</span> p<span class="lf">&#x27;shared</span> = <span class="fn">Position</span>(x = <span class="nb">3.0</span>, y = <span class="nb">4.0</span>)
+    world.<span class="fn">insertComponent</span>(e, <span class="s">"Position"</span>, p)
+    <span class="kw">let</span> matches = world.<span class="fn">queryEntities</span>([<span class="s">"Position"</span>], [])
+    <span class="fn">print</span>(<span class="s">"entities=<span class="si">{matches.count()}</span>"</span>)</code></pre></div>
+<h3 id="123-2d-software-framebuffer--simulation-env-vars">12.3 2D Software <code>Framebuffer</code> &amp; Simulation Env Vars</h3>
+<p>When running a <code>@game</code> with <code>--ecs boring</code>:</p>
+<ul><li><strong><code>Framebuffer</code> resource</strong>: Automatically populated after <code>PostUpdate</code> with <code>Sprite</code>, <code>Mesh2d</code>, and <code>Text</code> (5×7 bitmap font) entities, sorted by <code>Transform.translation.z</code>. Also exposes <code>drawText(x, y, text, color, scale)</code>, <code>fillRect(...)</code>, <code>fillCircle(...)</code>, and <code>pixelAt(x, y)</code>.</li><li><strong><code>BORING_ECS_FRAMES=&lt;N&gt;</code></strong>: Number of update frames to run in headless mode (defaults to <code>1</code>).</li><li><strong><code>BORING_ECS_RENDER=1</code></strong>: In <code>boring run</code>, exports the rendered <code>Framebuffer</code> to <code>&lt;stem&gt;_ecs_screen.ppm</code>.</li></ul>
 </main>
 <script>
 // Build TOC from headings

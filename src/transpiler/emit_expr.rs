@@ -7576,7 +7576,41 @@ impl Transpiler {
         }
     }
 
+    /// Projection expression reading every one of `f`'s requested components off `entity_var`
+    /// (already-resolved entity id, as a Rust expression) — shared by the normal querying path
+    /// below (`entity_var` = the `__entity` the query closure just bound) and by a write-back-
+    /// needing `let`'s re-emission through `ecs_fetch_entity_override` (`entity_var` = the hidden
+    /// `__wbe_<name>` the entity was captured into once, up front — see `emit_ecs_ready_stmts`).
+    fn boring_ecs_fetch_proj(&self, f: &EcsFetchExpr, entity_var: &str) -> String {
+        let mut proj_parts = Vec::new();
+        for c in &f.components {
+            let n = c.ty.name().unwrap_or("()");
+            if n == "Entity" {
+                proj_parts.push(format!("{entity_var}.clone()"));
+            } else if c.is_option {
+                proj_parts.push(format!(
+                    "__world.getComponent(&{entity_var}, Arc::<str>::from(\"{n}\")).and_then(|c| c.boring_as_any().downcast_ref::<{n}>().cloned())"
+                ));
+            } else {
+                proj_parts.push(format!(
+                    "__world.getComponent(&{entity_var}, Arc::<str>::from(\"{n}\")).and_then(|c| c.boring_as_any().downcast_ref::<{n}>().cloned()).unwrap()"
+                ));
+            }
+        }
+        if proj_parts.len() == 1 {
+            proj_parts[0].clone()
+        } else {
+            format!("({})", proj_parts.join(", "))
+        }
+    }
+
     fn emit_boring_ecs_fetch(&self, f: &EcsFetchExpr) -> String {
+        if let Some(entity_var) = self.ecs_fetch_entity_override.borrow().clone() {
+            // Re-emission (through the ordinary `Stmt::Let` pipeline, for its mut/type handling)
+            // of a write-back-needing `let` whose entity `emit_ecs_ready_stmts` already captured —
+            // project straight off it, never query again.
+            return self.boring_ecs_fetch_proj(f, &entity_var);
+        }
         let mut with_names = Vec::new();
         for c in &f.components {
             if !c.is_option {
@@ -7591,26 +7625,7 @@ impl Transpiler {
         if f.kind == EcsFetchKind::Any && f.components.is_empty() {
             return format!("!{q_expr}.is_empty()");
         }
-        let mut proj_parts = Vec::new();
-        for c in &f.components {
-            let n = c.ty.name().unwrap_or("()");
-            if n == "Entity" {
-                proj_parts.push("__entity.clone()".to_string());
-            } else if c.is_option {
-                proj_parts.push(format!(
-                    "__world.getComponent(&__entity, Arc::<str>::from(\"{n}\")).and_then(|c| c.boring_as_any().downcast_ref::<{n}>().cloned())"
-                ));
-            } else {
-                proj_parts.push(format!(
-                    "__world.getComponent(&__entity, Arc::<str>::from(\"{n}\")).and_then(|c| c.boring_as_any().downcast_ref::<{n}>().cloned()).unwrap()"
-                ));
-            }
-        }
-        let proj = if proj_parts.len() == 1 {
-            proj_parts[0].clone()
-        } else {
-            format!("({})", proj_parts.join(", "))
-        };
+        let proj = self.boring_ecs_fetch_proj(f, "__entity");
         match f.kind {
             EcsFetchKind::All => {
                 format!("{q_expr}.into_iter().map(|__entity| {proj}).collect::<Vec<_>>()")
@@ -7628,9 +7643,9 @@ impl Transpiler {
                 if f.is_optional {
                     format!("{q_expr}.into_iter().next().map(|__entity| {proj})")
                 } else if self.ecs_query_throws {
-                    format!("{{ let __es = {q_expr}; if __es.len() != 1 {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"expected single entity\")); }} let __entity = __es.into_iter().next().unwrap(); {proj} }}")
+                    format!("{{ let __es = {q_expr}; if __es.is_empty() {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"query single: no matching entity found\")); }} if __es.len() > 1 {{ return Err(Box::<dyn std::error::Error + Send + Sync>::from(\"query single: expected at most one matching entity, found multiple\")); }} let __entity = __es.into_iter().next().unwrap(); {proj} }}")
                 } else {
-                    format!("{{ let __es = {q_expr}; assert_eq!(__es.len(), 1, \"query single: expected 1 matching entity\"); let __entity = __es.into_iter().next().unwrap(); {proj} }}")
+                    format!("{{ let __es = {q_expr}; if __es.is_empty() {{ panic!(\"query single: no matching entity found\"); }} if __es.len() > 1 {{ panic!(\"query single: expected at most one matching entity, found multiple\"); }} let __entity = __es.into_iter().next().unwrap(); {proj} }}")
                 }
             }
         }
@@ -7694,12 +7709,14 @@ impl Transpiler {
                     comp_exprs.push(&a.value);
                 }
             }
+            let mut inserted_comps = std::collections::HashSet::new();
             for ce in comp_exprs {
                 if let Some(Type::Tuple(elem_tys)) = self.resolve_expr_type(ce) {
                     let emitted = self.emit_expr(ce);
                     stmts.push(format!("let __bundle = {emitted};"));
                     for (idx, elem_ty) in elem_tys.iter().enumerate() {
                         if let Some(cname) = elem_ty.name() {
+                            inserted_comps.insert(cname.to_string());
                             stmts.push(format!(
                                 "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new(__bundle.{idx}) as Arc<dyn Component>));"
                             ));
@@ -7716,13 +7733,47 @@ impl Transpiler {
                         },
                         _ => None,
                     },
+                    ExprKind::MethodCall(obj, _, _) => match &obj.kind {
+                        ExprKind::Var(n) if n.chars().next().is_some_and(|c| c.is_uppercase()) => Some(n.clone()),
+                        _ => None,
+                    },
                     _ => self.resolve_expr_type(ce).and_then(|t| t.name().map(|s| s.to_string())),
                 };
                 let emitted = self.emit_expr(ce);
                 if let Some(cname) = comp_name {
+                    inserted_comps.insert(cname.clone());
                     stmts.push(format!(
                         "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new({emitted}) as Arc<dyn Component>));"
                     ));
+                }
+            }
+            // `@require(Transform, Collider)` on any spawned component's own declaration
+            // (checker-enforced to only ever sit on a `@component`, so every key here really
+            // is one): auto-insert each required component the bundle didn't already spawn,
+            // one pass per already-inserted name (a required type can itself require more —
+            // `required_queue` keeps following the chain instead of stopping one level deep).
+            let mut required_queue: Vec<String> = inserted_comps.iter().cloned().collect();
+            let mut seen_required = inserted_comps.clone();
+            while let Some(cname) = required_queue.pop() {
+                let Some(reqs) = self.component_requires.get(&cname).cloned() else { continue };
+                for req in reqs {
+                    if !seen_required.insert(req.clone()) {
+                        continue;
+                    }
+                    // Field-less (or unknown-shape) required component: a bare `{}` literal
+                    // always works. One with fields relies on the `new()` the struct emitter
+                    // auto-generates whenever every field has a default (emit_struct.rs) —
+                    // the same convention the two hardcoded cases this replaces already used
+                    // (`Transform::new()`, `Collider {}`).
+                    let ctor = if self.struct_fields.get(req.as_str()).is_none_or(|f| f.is_empty()) {
+                        format!("{req} {{}}")
+                    } else {
+                        format!("{req}::new()")
+                    };
+                    stmts.push(format!(
+                        "__world.insertComponent(&__e, Arc::<str>::from(\"{req}\"), (Arc::new({ctor}) as Arc<dyn Component>));"
+                    ));
+                    required_queue.push(req);
                 }
             }
             stmts.push("__e".to_string());

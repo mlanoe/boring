@@ -3615,9 +3615,18 @@ impl Transpiler {
         // block will be inserted into known_local_vars; restoring the saved
         // snapshot on exit removes those inner-scope names from the outer view.
         let saved_locals = self.known_local_vars.clone();
-        for stmt in stmts {
-            self.emit_stmt(stmt, false);
-        }
+        // Inside a Boring-backend ECS system: a `let` directly in this block bound to a
+        // mutable `query single/first/any` fetch needs its component(s) written back to
+        // `__world` before the block (an `if`/`while`/`for`/match-arm body — always
+        // statement position, so appending more statements here is always safe) closes.
+        // See `collect_ecs_fetch_writebacks`.
+        let ecs_writebacks = if self.in_ecs_query && self.config.ecs_backend == EcsBackend::Boring {
+            self.collect_ecs_fetch_writebacks(stmts)
+        } else {
+            Vec::new()
+        };
+        self.emit_ecs_ready_stmts(stmts, &ecs_writebacks);
+        self.emit_ecs_fetch_writebacks(&ecs_writebacks);
         self.known_local_vars = saved_locals;
     }
 

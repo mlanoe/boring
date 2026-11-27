@@ -826,6 +826,12 @@ struct Transpiler {
     pub(crate) ecs_for_query_params: std::cell::RefCell<std::collections::HashMap<(usize, usize), String>>,
     /// True if current query system has `throws`
     pub(crate) ecs_query_throws: bool,
+    /// Set (to a hidden `__wbe_<name>` variable name) only while re-emitting a `let` that
+    /// `collect_ecs_fetch_writebacks` flagged, through the normal `Stmt::Let` pipeline, so it
+    /// keeps its usual mut/type-annotation handling: `emit_boring_ecs_fetch` sees this and
+    /// projects straight off the already-captured entity instead of querying again. See
+    /// `Transpiler::emit_ecs_ready_stmts`.
+    pub(crate) ecs_fetch_entity_override: std::cell::RefCell<Option<String>>,
     /// Variables declared with `@resource` or resource types.
     pub(crate) ecs_resource_vars: std::collections::HashSet<String>,
     /// Resource information (type name, param name, is_type) keyed by alias.
@@ -842,6 +848,11 @@ struct Transpiler {
     pub(crate) ecs_context_mut_resource_types: std::collections::HashSet<String>,
     /// Component types defined with `@component`.
     pub(crate) ecs_component_types: std::collections::HashSet<String>,
+    /// `@require(Transform, Collider)` on a `@component` declaration: component type name ->
+    /// the other component type names to auto-insert whenever this one is spawned. Mirrors
+    /// real Bevy's own `#[require(...)]`; the checker (`check_struct`) already rejects it on
+    /// anything but a `@component` type, so every key here is a real component.
+    pub(crate) component_requires: std::collections::HashMap<String, Vec<String>>,
     /// Name of the function currently being emitted.
     pub(crate) current_fn_name: Option<String>,
     /// All programs collected during deep_pre_scan.
@@ -2017,6 +2028,7 @@ impl Transpiler {
             ecs_fetch_params: std::cell::RefCell::new(std::collections::HashMap::new()),
             ecs_for_query_params: std::cell::RefCell::new(std::collections::HashMap::new()),
             ecs_query_throws: false,
+            ecs_fetch_entity_override: std::cell::RefCell::new(None),
             ecs_resource_vars: std::collections::HashSet::new(),
             ecs_resource_info: std::collections::HashMap::new(),
             ecs_resource_mutating_methods: std::collections::HashSet::new(),
@@ -2025,6 +2037,7 @@ impl Transpiler {
             ecs_context_resource_types: Vec::new(),
             ecs_context_mut_resource_types: std::collections::HashSet::new(),
             ecs_component_types: std::collections::HashSet::new(),
+            component_requires: std::collections::HashMap::new(),
             current_fn_name: None,
             deep_scanned_programs: Vec::new(),
             self_type: None,
@@ -5591,6 +5604,9 @@ impl Transpiler {
                     self.user_types.insert(s.name.clone());
                     if s.is_component {
                         self.ecs_component_types.insert(s.name.clone());
+                        if let Some(attr) = s.attrs.iter().find(|a| a.name == "require") {
+                            self.component_requires.insert(s.name.clone(), attr.args.clone());
+                        }
                     }
                     if s.is_resource || s.is_game {
                         self.register_resource_type(&s.name);
