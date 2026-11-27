@@ -876,16 +876,22 @@ impl Transpiler {
             && self.resolve_iterable_type(&s.iterable).as_ref()
                 .is_some_and(|t| matches!(t.without_mut(), Type::Array(elem) if elem.is_mut()))
             && self.loop_body_mutates_var(&s.body, &s.vars[0]);
-        // `for c in n.children:` over heap structs whose body only reads `c`: iterate by reference
-        // — `.iter().cloned()` deep-clones every element (and its whole subtree) for nothing.
+        // `for c in n.children:` over heap-owning elements whose body only reads `c`: iterate by
+        // reference — `.iter().cloned()` deep-clones every element (and its whole subtree) for
+        // nothing. Covers struct/enum elements with no statically-known size (heap-indirect
+        // fields, same test `readonly_struct_param` uses) and nested array/dict/set elements
+        // (always heap, `.clone()` on them is never free whatever they contain).
+        let borrow_worthy_elem = |elem: &Type| match elem.without_mut() {
+            Type::Array(_) | Type::Dict(_, _) | Type::Set(_) => true,
+            Type::Named(n) => (self.struct_fields.contains_key(n.as_str()) || self.all_enum_types.contains(n.as_str()))
+                && !self.type_sizes.contains_key(n.as_str())
+                && !self.struct_holds_dyn(n, false, &mut vec![]),
+            _ => false,
+        };
         let borrow_loop = s.vars.len() == 1 && !needs_auto_enumerate && !iter_mut_loop
             && matches!(&s.iterable.kind, ExprKind::Var(_) | ExprKind::Field(..))
             && self.resolve_iterable_type(&s.iterable).as_ref()
-                .is_some_and(|t| matches!(t.without_mut(), Type::Array(elem)
-                    if matches!(elem.without_mut(), Type::Named(n)
-                        if self.struct_fields.contains_key(n.as_str())
-                            && !self.type_sizes.contains_key(n.as_str())
-                            && !self.struct_holds_dyn(n, false, &mut vec![]))))
+                .is_some_and(|t| matches!(t.without_mut(), Type::Array(elem) if borrow_worthy_elem(elem)))
             && !self.loop_body_mutates_var(&s.body, &s.vars[0])
             && crate::transpiler::helpers::only_read_uses(&s.body, &s.vars[0],
                 &|callee, is_method| self.callee_lends_args(callee, is_method));

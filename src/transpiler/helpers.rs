@@ -3389,6 +3389,8 @@ pub(crate) fn only_read_uses(body: &[Stmt], name: &str, arg_ok: &dyn Fn(&str, bo
         WalkNode::Expr(e) => match &e.kind {
             ExprKind::Var(v) if v == name => total += 1,
             ExprKind::Field(obj, _) if is_p(obj) => safe += 1,
+            // `v[i]` reads one element out — never consumes the collection `v` itself.
+            ExprKind::Index(obj, _) if is_p(obj) => safe += 1,
             ExprKind::MethodCall(recv, m, args) => {
                 if is_p(recv) { safe += 1; }
                 if arg_ok(m, true) {
@@ -3402,6 +3404,13 @@ pub(crate) fn only_read_uses(body: &[Stmt], name: &str, arg_ok: &dyn Fn(&str, bo
             }
             ExprKind::Closure(..) | ExprKind::Task(_) => {
                 walk_expr(e, &mut |n| if let WalkNode::Expr(x) = n { if is_p(x) { escapes = true; } });
+            }
+            // A hole in a string interpolation (`"{v}"`) only ever borrows `v` to format it
+            // (`Display`/`Debug`), whatever the interpolated string itself is then passed to
+            // (`print`, a user function, ...) — always a safe read, regardless of `arg_ok`.
+            ExprKind::StringInterp(segs) => {
+                safe += segs.iter().filter(|seg| matches!(seg,
+                    StringSegment::Expr(x) | StringSegment::FormattedExpr(x, _) if is_p(x))).count();
             }
             _ => {}
         },
