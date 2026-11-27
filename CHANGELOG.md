@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`docs/book.md` split into a pure language reference plus a new companion `docs/rust-mapping.md`.** `book.md` now describes Boring strictly as its own language — syntax, semantics, standard library surface — readable without any Rust background; every "Transpilation" code listing, Rust-type table (ownership qualifiers, scalars, collections, `string`), and Rust/native-interop detail (external-crate `boring.toml` tables, `thiserror`/derive-macro integration, macro call-through, error-handling internals, qualifier-parameter monomorphization, CLI-flag codegen internals) moved into `rust-mapping.md`, organized in roughly the same order so the two stay easy to cross-reference. Chapter numbers were left untouched (chapter 27, the old "Appendix: Boring → Rust Mapping," is gone from `book.md` entirely, now folded into `rust-mapping.md`'s quick-reference tables) so every existing `docs/book.md#N-...` citation in `CLAUDE.md`, the other `docs/*.md` files, and in-code comments keeps resolving.
+
 - **The parameter-passing hierarchy (`var` ≥ `mut` ≥ `let`) is now enforced by the semantic checker**, in `boring run` and `boring build` alike: passing a `let` binding into a `var` or `mut` parameter, or a `mut` binding into a `var` parameter, is now a checker error instead of silently compiling and running (a documented gap in CLAUDE.md). Best-effort like the existing collection content-mutation check: only fires for a bare variable argument whose binding is statically known in the caller's scope, for both free functions and struct methods.
 
 ### Fixed

@@ -377,7 +377,8 @@ boring/
 │       └── kernel/          # Kernel backend → Rust-for-Linux (no_std)
 ├── stdlib/                  # First-party `use boring.<module>` standard library
 ├── docs/
-│   ├── book.md              # Full language reference
+│   ├── book.md              # Full language reference (Boring only, no Rust required)
+│   ├── rust-mapping.md      # Companion reference: exact Boring → Rust codegen
 │   ├── gpu-module.md        # GPU computing language reference
 │   ├── cuda-module.md / rocm-backend.md / metal-backend.md / wgpu-backend.md  # Per-backend codegen
 │   ├── cross-project-code-sharing-gap.md  # Dependency system design + known limitations
@@ -397,7 +398,8 @@ boring/
 ## Language reference
 
 The complete language reference is in [`docs/book.md`](docs/book.md).
-It covers every construct with Boring source, Rust equivalent, and explanatory notes.
+It covers every construct with Boring source and explanatory notes — no Rust knowledge required.
+For the exact Rust code each construct compiles to, see the companion [`docs/rust-mapping.md`](docs/rust-mapping.md).
 Native ECS (`data` / `@component` / `@resource` types, `where`-filtered systems, `query` expressions and `@game` app bootstrapping, lowered to Bevy) is described in [`docs/ecs.md`](docs/ecs.md).
 
 ---
