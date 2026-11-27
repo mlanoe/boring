@@ -266,7 +266,37 @@ impl<'a> HostEmitter<'a> {
         // `use` at the same scope is a duplicate-name error (E0252).
         self.line("use wgpu::util::DeviceExt;");
         self.line("use bytemuck::{Pod, Zeroable};");
-        self.line("fn set_gpu_batch_limit(_limit: isize) {}");
+        self.line("struct __BoringWgpuBatch {");
+        self.line("    queue: std::sync::Arc<wgpu::Queue>,");
+        self.line("    encoder: wgpu::CommandEncoder,");
+        self.line("    n: usize,");
+        self.line("    params_ptrs: std::collections::HashSet<usize>,");
+        self.line("}");
+        self.line("thread_local! {");
+        self.line("    static __BORING_WGPU_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };");
+        self.line("    static __BORING_WGPU_BATCH: std::cell::RefCell<Option<__BoringWgpuBatch>> = const { std::cell::RefCell::new(None) };");
+        self.line("}");
+        self.line("fn __boring_wgpu_commit() {");
+        self.line("    let batch = __BORING_WGPU_BATCH.with(|b| b.borrow_mut().take());");
+        self.line("    if let Some(b) = batch {");
+        self.line("        b.queue.submit(std::iter::once(b.encoder.finish()));");
+        self.line("    }");
+        self.line("}");
+        self.line("fn set_gpu_batch_limit(limit: isize) {");
+        self.line("    __boring_wgpu_commit();");
+        self.line("    __BORING_WGPU_BATCH_LIMIT.with(|l| l.set(limit.max(1) as usize));");
+        self.line("}");
+        self.line("static __BORING_PLACEHOLDER_BUF: std::sync::OnceLock<std::sync::Arc<wgpu::Buffer>> = std::sync::OnceLock::new();");
+        self.line("fn __boring_placeholder_buf(device: &wgpu::Device) -> std::sync::Arc<wgpu::Buffer> {");
+        self.line("    std::sync::Arc::clone(__BORING_PLACEHOLDER_BUF.get_or_init(|| {");
+        self.line("        std::sync::Arc::new(device.create_buffer(&wgpu::BufferDescriptor {");
+        self.line("            label: None,");
+        self.line("            size: 4u64,");
+        self.line("            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,");
+        self.line("            mapped_at_creation: false,");
+        self.line("        }))");
+        self.line("    }))");
+        self.line("}");
         if self.has_screen {
             self.line("use winit::application::ApplicationHandler;");
             self.line("use winit::event::{WindowEvent, ElementState};");
@@ -359,7 +389,7 @@ impl<'a> HostEmitter<'a> {
         self.line("    device: std::sync::Arc<wgpu::Device>,");
         self.line("    queue: std::sync::Arc<wgpu::Queue>,");
         self.line("    pipeline: std::sync::Arc<wgpu::ComputePipeline>,");
-        self.line("    bind_group: wgpu::BindGroup,");
+        self.line("    bind_group: std::cell::RefCell<Option<wgpu::BindGroup>>,");
         for f in &decl.fields {
             match f.qual {
                 GpuQual::Unified | GpuQual::Global | GpuQual::Surface | GpuQual::ActorGlobal | GpuQual::ActorUnified => {
@@ -526,12 +556,16 @@ impl<'a> HostEmitter<'a> {
                 }
             };
             let _ = init_data;
-            self.line(&format!("        let {}_buf = std::sync::Arc::new(device.create_buffer(&wgpu::BufferDescriptor {{", f.name));
-            self.line("            label: None,");
-            self.line(&format!("            size: {},", size_expr));
-            self.line(&format!("            usage: {},", usages));
-            self.line("            mapped_at_creation: false,");
-            self.line("        }));");
+            if size_expr == "4u64" && matches!(f.qual, GpuQual::Global | GpuQual::ActorGlobal) {
+                self.line(&format!("        let {}_buf = __boring_placeholder_buf(&device);", f.name));
+            } else {
+                self.line(&format!("        let {}_buf = std::sync::Arc::new(device.create_buffer(&wgpu::BufferDescriptor {{", f.name));
+                self.line("            label: None,");
+                self.line(&format!("            size: {},", size_expr));
+                self.line(&format!("            usage: {},", usages));
+                self.line("            mapped_at_creation: false,");
+                self.line("        }));");
+            }
         }
 
         // Params buffer. See `super::kernel_params_use_storage`'s doc comment: a
@@ -628,30 +662,8 @@ impl<'a> HostEmitter<'a> {
         self.line("        }).clone();");
         self.blank();
 
-        // Bind group.
-        let mut binding_entries: Vec<String> = vec![];
-        let mut binding_idx: u32 = 0;
-        for f in &buf_fields {
-            binding_entries.push(format!(
-                "            wgpu::BindGroupEntry {{ binding: {binding_idx}, resource: {}_buf.as_entire_binding() }},",
-                f.name, binding_idx = binding_idx
-            ));
-            binding_idx += 1;
-        }
-        if !params_fields.is_empty() {
-            binding_entries.push(format!(
-                "            wgpu::BindGroupEntry {{ binding: {binding_idx}, resource: params_buf.as_entire_binding() }},",
-                binding_idx = binding_idx
-            ));
-        }
-        let bg_layout = "pipeline.get_bind_group_layout(0)";
-        self.line("        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {");
-        self.line("            label: None,");
-        self.line(&format!("            layout: &{},", bg_layout));
-        self.line("            entries: &[");
-        for entry in &binding_entries { self.line(entry); }
-        self.line("            ],");
-        self.line("        });");
+        // Bind group is built lazily on first dispatch (`ensure_bind_group`).
+        self.line("        let bind_group = std::cell::RefCell::new(None);");
         self.blank();
 
         // Return struct.
@@ -764,8 +776,19 @@ impl<'a> HostEmitter<'a> {
         // second (inner) -- so a KernelError::OutOfMemory and a
         // KernelError::LaunchError can be told apart instead of collapsing into
         // one generic "kernel dispatch rejected" string, as this used to.
-        self.line("        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);");
-        self.line("        self.device.push_error_scope(wgpu::ErrorFilter::Validation);");
+        self.line("        let __batch_limit = __BORING_WGPU_BATCH_LIMIT.with(|l| l.get());");
+        if !params_fields.is_empty() {
+            self.line("        if __batch_limit > 1 {");
+            self.line("            let __pptr = (&self.params_buf as *const wgpu::Buffer) as usize;");
+            self.line("            let __conflict = __BORING_WGPU_BATCH.with(|b| b.borrow().as_ref().is_some_and(|batch| batch.params_ptrs.contains(&__pptr)));");
+            self.line("            if __conflict { __boring_wgpu_commit(); }");
+            self.line("        }");
+        }
+        self.line("        if __batch_limit <= 1 {");
+        self.line("            __boring_wgpu_commit();");
+        self.line("            self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);");
+        self.line("            self.device.push_error_scope(wgpu::ErrorFilter::Validation);");
+        self.line("        }");
 
         // Write params before dispatch.
         if !params_fields.is_empty() {
@@ -802,15 +825,42 @@ impl<'a> HostEmitter<'a> {
                 }
             }
             self.line("        };");
-            self.line("        self.queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));");
+                self.line("        self.queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));");
         }
         self.blank();
 
+        self.line("        self.ensure_bind_group();");
+        self.line("        let __bg_guard = self.bind_group.borrow();");
+        self.line("        let __bg_ref = __bg_guard.as_ref().unwrap();");
+        self.line("        if __batch_limit > 1 {");
+        self.line("            let __need_commit = __BORING_WGPU_BATCH.with(|b| {");
+        self.line("                let mut slot = b.borrow_mut();");
+        self.line("                let batch = slot.get_or_insert_with(|| __BoringWgpuBatch {");
+        self.line("                    queue: std::sync::Arc::clone(&self.queue),");
+        self.line("                    encoder: self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None }),");
+        self.line("                    n: 0,");
+        self.line("                    params_ptrs: std::collections::HashSet::new(),");
+        self.line("                });");
+        if !params_fields.is_empty() {
+            self.line("                batch.params_ptrs.insert((&self.params_buf as *const wgpu::Buffer) as usize);");
+        }
+        self.line("                {");
+        self.line("                    let mut cpass = batch.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });");
+        self.line("                    cpass.set_pipeline(pipeline);");
+        self.line("                    cpass.set_bind_group(0, __bg_ref, &[]);");
+        self.line("                    cpass.dispatch_workgroups(gx, gy, gz);");
+        self.line("                }");
+        self.line("                batch.n += 1;");
+        self.line("                batch.n >= __batch_limit");
+        self.line("            });");
+        self.line("            if __need_commit { __boring_wgpu_commit(); }");
+        self.line("            return Ok(());");
+        self.line("        }");
         self.line("        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });");
         self.line("        {");
         self.line("            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });");
         self.line("            cpass.set_pipeline(pipeline);");
-        self.line("            cpass.set_bind_group(0, &self.bind_group, &[]);");
+        self.line("            cpass.set_bind_group(0, __bg_ref, &[]);");
         self.line("            cpass.dispatch_workgroups(gx, gy, gz);");
         self.line("        }");
         self.line("        self.queue.submit(std::iter::once(encoder.finish()));");
@@ -840,7 +890,11 @@ impl<'a> HostEmitter<'a> {
             .collect();
         let has_params = decl.fields.iter().any(is_params_field);
 
-        self.line("    fn rebuild_bind_group(&mut self) {");
+        self.line("    fn rebuild_bind_group(&self) {");
+        self.line("        *self.bind_group.borrow_mut() = None;");
+        self.line("    }");
+        self.line("    fn ensure_bind_group(&self) {");
+        self.line("        if self.bind_group.borrow().is_some() { return; }");
         self.line("        let mut entries: Vec<wgpu::BindGroupEntry> = Vec::new();");
         for (i, f) in buf_fields.iter().enumerate() {
             self.line(&format!(
@@ -854,11 +908,12 @@ impl<'a> HostEmitter<'a> {
                 buf_fields.len()
             ));
         }
-        self.line("        self.bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {");
+        self.line("        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {");
         self.line("            label: None,");
         self.line("            layout: &self.pipeline.get_bind_group_layout(0),");
         self.line("            entries: &entries,");
         self.line("        });");
+        self.line("        *self.bind_group.borrow_mut() = Some(bg);");
         self.line("    }");
     }
 
@@ -1055,6 +1110,7 @@ impl<'a> HostEmitter<'a> {
 
         // D2H helper.
         self.line("fn __boring_gpu_copy_d2h<T: bytemuck::Pod>(device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer) -> Vec<T> {");
+        self.line("    __boring_wgpu_commit();");
         self.line("    let size = src.size();");
         self.line("    let staging = __BORING_STAGING_POOL.with(|pool| {");
         self.line("        let mut pool = pool.borrow_mut();");
@@ -1086,6 +1142,7 @@ impl<'a> HostEmitter<'a> {
 
         // H2D helper.
         self.line("fn __boring_gpu_copy_h2d(device: &wgpu::Device, queue: &wgpu::Queue, src: &[u8], dst: &wgpu::Buffer) {");
+        self.line("    __boring_wgpu_commit();");
         self.line("    let size = src.len() as u64;");
         self.line("    let staging_size = size.next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);");
         self.line("    let staging = device.create_buffer(&wgpu::BufferDescriptor {");
@@ -1120,6 +1177,7 @@ impl<'a> HostEmitter<'a> {
         // anything reading the new buffer later goes through the existing
         // D2H helper above, which already polls.
         self.line("fn __boring_gpu_copy_d2d(device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer) -> std::sync::Arc<wgpu::Buffer> {");
+        self.line("    __boring_wgpu_commit();");
         self.line("    let size = src.size();");
         self.line("    let dst = device.create_buffer(&wgpu::BufferDescriptor {");
         self.line("        label: None,");
@@ -2422,10 +2480,8 @@ impl<'a> HostEmitter<'a> {
                                 entries.push(format!(
                                     "                wgpu::BindGroupEntry {{ binding: {idx}, resource: {pfx}{obj_name}.params_buf.as_entire_binding() }},"));
                             }
-                            let entries_str = entries.join("\n");
-                            return Some(format!(
-                                "{pfx}{obj_name}.bind_group = {pfx}{obj_name}.device.create_bind_group(&wgpu::BindGroupDescriptor {{\n    label: None,\n    layout: &{pfx}{obj_name}.pipeline.get_bind_group_layout(0),\n    entries: &[\n{entries_str}\n    ],\n}});"
-                            ));
+                            let _ = entries;
+                            return Some(format!("{pfx}{obj_name}.rebuild_bind_group();"));
                         }
                         return Some(format!(
                             "// {}.{} = {}.{} (field alias not yet supported in wgpu)",
