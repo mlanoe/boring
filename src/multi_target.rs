@@ -318,6 +318,10 @@ fn module_source(backend: Backend, host_rs: &str, aliases: &[(String, String)]) 
             out.push_str("pub fn __boring_backend_main(");
             out.push_str(rest);
             renamed += 1;
+        } else if let Some(rest) = line.strip_prefix("async fn main(") {
+            out.push_str("pub async fn __boring_backend_main(");
+            out.push_str(rest);
+            renamed += 1;
         } else {
             out.push_str(line);
         }
