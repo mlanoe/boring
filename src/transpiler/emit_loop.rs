@@ -420,8 +420,11 @@ impl Transpiler {
                 let fetch_writebacks = self.collect_ecs_fetch_writebacks(&s.body);
                 self.emit_ecs_ready_stmts(&s.body, &fetch_writebacks);
                 for (v, name) in mut_writebacks {
+                    // `v` was just declared fresh for this entity's iteration (above) and is
+                    // never read again after this line — move it into the `Arc` instead of
+                    // deep-cloning the component to immediately throw the clone's source away.
                     self.line(&format!(
-                        "__world.insertComponent(&__entity, Arc::<str>::from(\"{name}\"), (Arc::new({v}.clone()) as Arc<dyn Component>));"
+                        "__world.insertComponent(&__entity, Arc::<str>::from(\"{name}\"), (Arc::new({v}) as Arc<dyn Component>));"
                     ));
                 }
                 self.emit_ecs_fetch_writebacks(&fetch_writebacks);

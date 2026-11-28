@@ -1709,10 +1709,14 @@ impl Transpiler {
             self.emit_ecs_ready_stmts(&body, &fetch_writebacks);
             self.emit_ecs_fetch_writebacks(&fetch_writebacks);
 
+            // `self_`/`p.name` were each fetched into an owned local just above (`let mut ...
+            // = __world.getComponent(...).cloned().unwrap()`) and are never read again after
+            // this write-back — move the value into the `Arc` instead of cloning it only to
+            // drop the original immediately after.
             if let Some(st) = self_type {
                 if f.mutating {
                     self.line(&format!(
-                        "__world.insertComponent(&__entity, Arc::<str>::from(\"{st}\"), (Arc::new(self_.clone()) as Arc<dyn Component>));",
+                        "__world.insertComponent(&__entity, Arc::<str>::from(\"{st}\"), (Arc::new(self_) as Arc<dyn Component>));",
                     ));
                 }
             }
@@ -1722,7 +1726,7 @@ impl Transpiler {
                         if let Some(ty_name) = ty.name() {
                             if ty_name != "Entity" {
                                 self.line(&format!(
-                                    "__world.insertComponent(&__entity, Arc::<str>::from(\"{ty_name}\"), (Arc::new({}.clone()) as Arc<dyn Component>));",
+                                    "__world.insertComponent(&__entity, Arc::<str>::from(\"{ty_name}\"), (Arc::new({}) as Arc<dyn Component>));",
                                     p.name
                                 ));
                             }
@@ -1739,13 +1743,15 @@ impl Transpiler {
             self.emit_ecs_fetch_writebacks(&fetch_writebacks);
         }
 
+        // Same reasoning as the component write-backs above: each of these is an owned local
+        // fetched via `.cloned()` earlier in this function and not read again past this point.
         for (local_name, rust_ty, _) in &bound_res_types {
             self.line(&format!(
-                "__world.insertResource(Arc::<str>::from(\"{rust_ty}\"), (Arc::new({local_name}.clone()) as Arc<dyn Resource>));",
+                "__world.insertResource(Arc::<str>::from(\"{rust_ty}\"), (Arc::new({local_name}) as Arc<dyn Resource>));",
             ));
         }
         if usage.has_input {
-            self.line("__world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(input.clone()) as Arc<dyn Resource>);");
+            self.line("__world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(input) as Arc<dyn Resource>);");
         }
         self.line("__commands.apply(__world);");
         if f.throws {
