@@ -291,6 +291,18 @@ If a local variable or parameter shadows an ambient service or resource (such as
 
 Legacy leading-dot syntax (`.entity`, `.despawn()`, `.time`, `.input`, `.commands`, `.resource.<name>`) remains supported inside ECS systems for backward compatibility.
 
+### 9.3 Device-Specific Input: `ButtonInput<T>` and `MouseButton`
+
+The ambient `input.*` sugar above (table in §9.1) always refers to the keyboard (`ButtonInput<KeyCode>`). A system that needs mouse buttons takes an explicit, separately-injected `ButtonInput<MouseButton>` parameter instead — matching real Bevy, which keeps these as two distinct resources:
+
+```boring
+pub def track_clicks(ButtonInput<MouseButton> mouse_buttons, mut ClickCount clicks):
+    if mouse_buttons.justPressed(MouseButton.Left):
+        clicks.count += 1
+```
+
+`ButtonInput<T>` is a genuine generic stdlib type (`stdlib/ecs.br`), declared `struct ButtonInput<T as Debug> as Resource:` — the `<T as Debug>` bound (docs/book.md's "Qualifier parameters" chapter; the same `<T as Trait>` syntax works on any struct, e.g. `struct Board<'elem>`'s sibling form) is what lets `pressed(T key)`/`justPressed(T key)`/etc. format `key` into the resource's internal string-keyed sets (`"{key:?}"`) without `T` needing a method of its own — every Boring-declared enum/struct gets `#[derive(Debug)]` by default, and a plain fieldless enum variant's `Debug` output is exactly its own name (`KeyCode.KeyW` → `"KeyW"`), matching the names the real windowed keyboard-event path already hardcodes. `ButtonInput<KeyCode>` and `ButtonInput<MouseButton>` are independent resource instances — reading one never observes the other's state.
+
 ---
 
 ## 10. Modular Imports: `use ecs.*`

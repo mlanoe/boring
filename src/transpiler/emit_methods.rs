@@ -6242,6 +6242,33 @@ impl Transpiler {
                 };
                 let param_rebindable = rebindable_flags.get(i).copied().unwrap_or(false);
                 let param_mutable = mutable_flags.get(i).copied().unwrap_or(false);
+                // Under `--ecs boring`, a system body (`in_ecs_query`) binds every `mut`
+                // Resource/Component system parameter to a plain OWNED value fetched from
+                // the World by clone — never a real `&mut T` reference, unlike the SAME
+                // `mut T param` convention on an ORDINARY (non-system) function, which really
+                // is `&mut T` (`emit_boring_ecs_fn`'s own system-param binding is the only
+                // thing that diverges; parameter mutability itself is tracked by the separate
+                // `Param.mutable`/`fn_current_params_mut` flag, not a `Type::Mut(...)` wrapper
+                // on `p.ty` — that wrapper is for field/tuple-slot/collection-element types,
+                // see CLAUDE.md's "mut composes into any type position"). Forwarding such a
+                // variable BY NAME into another function's own `mut T` parameter needs an
+                // explicit `&mut` the ordinary case doesn't — the generic clone-vs-borrow
+                // logic below has no way to see which codegen path actually bound the
+                // variable, so it treats it as "already a reference, pass bare" and produces a
+                // real type mismatch (E0308: expected `&mut T`, found `T`). Gating on
+                // `in_ecs_query` alone is enough to keep the ordinary (ALREADY `&mut T`,
+                // correctly passed bare today) case untouched: it is only ever true while
+                // emitting an ECS system's own body. Found via a `ButtonInput<MouseButton>`/
+                // `mut Resource` forwarded from one system to a plain helper function.
+                if self.in_ecs_query && param_mutable {
+                    if let ExprKind::Var(vname) = &a.value.kind {
+                        if self.fn_current_params_mut.contains(vname.as_str()) {
+                            result.push(format!("&mut {}", escape_rust_keyword(vname)));
+                            i += 1;
+                            continue;
+                        }
+                    }
+                }
                 // When passing a `throws` function where a non-throws fn param is expected,
                 // wrap it in a closure that unwraps the Result.
                 let coerced = if let ExprKind::Var(fn_name) = &a.value.kind {

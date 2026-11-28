@@ -6612,7 +6612,7 @@ impl Transpiler {
             if has_default_rest {
                 fields.push("..Default::default()".to_string());
             } else if self.config.ecs_backend == EcsBackend::Boring
-                && matches!(name.split('<').next().unwrap_or(name), "Handle" | "Assets")
+                && matches!(name.split('<').next().unwrap_or(name), "Handle" | "Assets" | "ButtonInput" | "MessageReader")
             {
                 fields.push("_phantom: std::marker::PhantomData".to_string());
             }

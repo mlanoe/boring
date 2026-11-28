@@ -327,7 +327,7 @@ impl Transpiler {
             // `..Default::default()`, so the struct needs `Default` too.
             let is_boring_ecs_handle = self.config.ecs_backend == EcsBackend::Boring
                 && !s.type_params.is_empty()
-                && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d");
+                && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "ButtonInput" | "MessageReader");
             let needs_default = !is_boring_ecs_handle && (self.structs_needing_default.contains(&s.name)
                 || (self.config.ecs_backend == EcsBackend::Boring
                     && (s.is_resource
@@ -398,7 +398,7 @@ impl Transpiler {
             derive_names.push("Resource".to_string());
         }
         if !has_derive && (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Default")
-            && !(self.config.ecs_backend == EcsBackend::Boring && !s.type_params.is_empty() && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d"))
+            && !(self.config.ecs_backend == EcsBackend::Boring && !s.type_params.is_empty() && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "ButtonInput" | "MessageReader"))
         {
             derive_names.push("Default".to_string());
         }
@@ -533,7 +533,7 @@ impl Transpiler {
             };
             self.line(&format!("{}{}: {},", fvis, escape_rust_keyword(&f.name), ty_s));
         }
-        if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets") && !s.type_params.is_empty() {
+        if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
             let tp_name = &s.type_params[0];
             self.line(&format!("pub _phantom: std::marker::PhantomData<fn() -> {}>,", tp_name));
         }
@@ -642,7 +642,7 @@ impl Transpiler {
                     self.line(&format!("{}: None,", escape_rust_keyword(&f.name)));
                 }
             }
-            if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets") && !s.type_params.is_empty() {
+            if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
                 self.line("_phantom: std::marker::PhantomData,");
             }
             self.indent -= 1;
@@ -877,13 +877,31 @@ impl Transpiler {
                 self.blank();
                 self.line("impl Transform { pub const IDENTITY: Transform = Transform { translation: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, rotation: Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, scale: Vec3 { x: 1.0, y: 1.0, z: 1.0 } }; }");
             }
-            if matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d") && !s.type_params.is_empty() {
+            // `PlaybackSettings.DESPAWN` (no parens), same bare-associated-constant
+            // convention as `Transform.IDENTITY` above — real Bevy's own
+            // `PlaybackSettings::DESPAWN` is `{ mode: PlaybackMode::Despawn, ..DEFAULT
+            // }`; this stub has no `mode` field at all (no real audio engine exists to
+            // honor "despawn on finish" anyway — see this file's own "Headless Audio
+            // Config Stubs" comment), so it's just the same values `default()` gives.
+            if s.name == "PlaybackSettings" {
+                self.blank();
+                self.line("impl PlaybackSettings { pub const DESPAWN: PlaybackSettings = PlaybackSettings { volume: 1.0, speed: 1.0, spatial: false }; }");
+            }
+            if matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
                 let tp = &s.type_params[0];
                 self.blank();
                 if s.name == "Handle" {
                     self.line(&format!("impl<{tp}> Default for Handle<{tp}> {{ fn default() -> Self {{ Handle {{ id: 0, _phantom: std::marker::PhantomData }} }} }}"));
                 } else if s.name == "Assets" {
                     self.line(&format!("impl<{tp}> Default for Assets<{tp}> {{ fn default() -> Self {{ Assets {{ next_handle: 1, _phantom: std::marker::PhantomData }} }} }}"));
+                } else if s.name == "ButtonInput" {
+                    // No `T: Debug` needed here (unlike the inherent `impl<T: Clone +
+                    // Debug> ButtonInput<T>` block below, which does call `{key:?}`) —
+                    // a Rust impl block's own bounds are independent per block, and
+                    // this one only ever constructs empty collections + PhantomData.
+                    self.line(&format!("impl<{tp}> Default for ButtonInput<{tp}> {{ fn default() -> Self {{ ButtonInput {{ held: Default::default(), just_pressed: Default::default(), just_released: Default::default(), _phantom: std::marker::PhantomData }} }} }}"));
+                } else if s.name == "MessageReader" {
+                    self.line(&format!("impl<{tp}> Default for MessageReader<{tp}> {{ fn default() -> Self {{ MessageReader {{ _phantom: std::marker::PhantomData }} }} }}"));
                 } else {
                     self.line(&format!("impl<{tp}> Default for MeshMaterial2d<{tp}> {{ fn default() -> Self {{ MeshMaterial2d {{ material: Handle::default() }} }} }}"));
                 }

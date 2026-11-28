@@ -525,10 +525,10 @@ impl Transpiler {
         self.indent += 1;
         self.line("let mut app = App::new();");
         self.line("app.world.insertResource(Arc::<str>::from(\"Time\"), Arc::new(Time::new()) as Arc<dyn Resource>);");
-        self.line("app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(ButtonInput::new()) as Arc<dyn Resource>);");
+        self.line("app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(ButtonInput::<KeyCode>::new()) as Arc<dyn Resource>);");
         self.line(&format!("app.world.insertResource(Arc::<str>::from(\"Framebuffer\"), Arc::new(Framebuffer {{ width: {fb_width}, height: {fb_height}, pixels: vec![] }}) as Arc<dyn Resource>);"));
         for res in &resources {
-            if matches!(res.as_str(), "Time" | "ButtonInput" | "Framebuffer" | "Assets") {
+            if matches!(res.as_str(), "Time" | "ButtonInput" | "Framebuffer" | "Assets" | "MessageReader") {
                 continue;
             }
             self.line(&format!("app.world.insertResource(Arc::<str>::from(\"{res}\"), Arc::new({res}::default()) as Arc<dyn Resource>);"));
@@ -628,7 +628,7 @@ impl Transpiler {
         }
         self.line("render_ecs_2d(&mut app.world, &__clear_color);");
         self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
-        self.line("    if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput>().cloned() {");
+        self.line("    if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput<KeyCode>>().cloned() {");
         self.line("        inp.clearFrame();");
         self.line("        app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(inp) as Arc<dyn Resource>);");
         self.line("    }");
@@ -686,7 +686,7 @@ impl Transpiler {
             self.indent += 1;
             self.line("if let Some(kname) = map_key(vk) {");
             self.line("    if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
-            self.line("        if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput>().cloned() {");
+            self.line("        if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput<KeyCode>>().cloned() {");
             self.line("            match state { ElementState::Pressed => inp.pressKey(Arc::<str>::from(kname)), ElementState::Released => inp.releaseKey(Arc::<str>::from(kname)) }");
             self.line("            app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(inp) as Arc<dyn Resource>);");
             self.line("        }");
@@ -730,7 +730,7 @@ impl Transpiler {
             self.line("    }");
             self.line("}");
             self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
-            self.line("    if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput>().cloned() {");
+            self.line("    if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput<KeyCode>>().cloned() {");
             self.line("        inp.clearFrame();");
             self.line("        app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(inp) as Arc<dyn Resource>);");
             self.line("    }");

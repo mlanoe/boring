@@ -102,6 +102,12 @@ pub struct Color:
     type req Color black():
         Color(r = 0.0, g = 0.0, b = 0.0, a = 1.0)
 
+    req Color withAlpha(float32 alpha):
+        Color(r = r, g = g, b = b, a = alpha)
+
+    req Color with_alpha(float32 alpha):
+        Color(r = r, g = g, b = b, a = alpha)
+
 # Headless stand-in for Bevy's `Quat` — just enough for a 2D game's Z-axis
 # sprite rotation (`Transform.rotation = Quat.from_rotation_z(radians)`,
 # the only rotation construction a 2D-only project needs); a real 3D quaternion
@@ -204,6 +210,28 @@ pub enum Visibility as Component:
 
 pub struct Window as Component:
     pub string title = ""
+    # Fixed headless "stage" resolution (no real OS window exists under
+    # --ecs boring) — matches `scratch-boring`'s own fixed 480x360 logical
+    # canvas (`pen.br`'s own pen-canvas size), the one concrete resolution a
+    # headless Scratch-style 2D project actually needs.
+    pub float32 widthPx = 480.0
+    pub float32 heightPx = 360.0
+
+    req float32 width():
+        widthPx
+
+    req float32 height():
+        heightPx
+
+    # No real cursor position without a real OS window — always `nil`,
+    # matching this file's own "`query single? Window` safely evaluates to
+    # `None` in a headless test" convention (a real `Window` entity is never
+    # spawned headlessly in the first place, so this never actually runs).
+    req Vec2? cursorPosition():
+        nil
+
+    req Vec2? cursor_position():
+        nil
 
 # ── Ambient Resources: Time & ButtonInput ─────────────────────────────────────
 
@@ -337,7 +365,29 @@ pub enum KeyCode:
             ControlLeft: "ControlLeft"
             ControlRight: "ControlRight"
 
-pub struct ButtonInput as Resource:
+pub enum MouseButton:
+    Left
+    Right
+    Middle
+
+# Generic over the device's own button-identity type (`KeyCode` for the ambient
+# keyboard resource every `input.*` call resolves to, `MouseButton` for a
+# separately-injected mouse resource — real Bevy keeps these as two distinct
+# resources too, `ButtonInput<KeyCode>`/`ButtonInput<MouseButton>`). `<T as
+# Debug>` (docs/book.md's "Qualifier parameters" chapter documents struct type
+# parameters in general; this is the plain-trait-bound form of that same
+# `<T as Trait>` where-clause syntax, parsed in `parser/mod.rs`'s
+# `parse_type_params`) bounds `T` so `{key:?}` below type-checks — every
+# Boring-declared enum/struct gets `#[derive(Debug)]` by default, so this
+# works for any T without T needing a method of its own. `held`/
+# `just_pressed`/`just_released` stay string-keyed regardless of T: a real
+# windowed keyboard event arrives as a name string already (`emit_game.rs`'s
+# own winit handling calls `.pressKey(string)`/`.releaseKey(string)` directly,
+# bypassing `T` entirely) rather than a `KeyCode` value Boring itself
+# constructed, and `{key:?}` on a plain fieldless enum variant (`KeyCode`,
+# `MouseButton`) produces exactly its own name (`"KeyW"`, `"ArrowLeft"`),
+# matching those hardcoded strings exactly.
+pub struct ButtonInput<T as Debug> as Resource:
     var mut {string} held = {}
     var mut {string} just_pressed = {}
     var mut {string} just_released = {}
@@ -345,34 +395,34 @@ pub struct ButtonInput as Resource:
     req bool pressedKey(string key):
         held.contains(key)
 
-    req bool pressed(KeyCode key):
-        held.contains(key.keyName())
+    req bool pressed(T key):
+        held.contains("{key:?}")
 
     req bool justPressedKey(string key):
         just_pressed.contains(key)
 
-    req bool justPressed(KeyCode key):
-        just_pressed.contains(key.keyName())
+    req bool justPressed(T key):
+        just_pressed.contains("{key:?}")
 
-    req bool just_pressed(KeyCode key):
-        just_pressed.contains(key.keyName())
+    req bool just_pressed(T key):
+        just_pressed.contains("{key:?}")
 
     req bool justReleasedKey(string key):
         just_released.contains(key)
 
-    req bool justReleased(KeyCode key):
-        just_released.contains(key.keyName())
+    req bool justReleased(T key):
+        just_released.contains("{key:?}")
 
-    req bool just_released(KeyCode key):
-        just_released.contains(key.keyName())
+    req bool just_released(T key):
+        just_released.contains("{key:?}")
 
     def void press(string key):
         if !held.contains(key):
             just_pressed.insert(key)
         held.insert(key)
 
-    def void press(KeyCode key):
-        let k = key.keyName()
+    def void press(T key):
+        let k = "{key:?}"
         if !held.contains(k):
             just_pressed.insert(k)
         held.insert(k)
@@ -382,8 +432,8 @@ pub struct ButtonInput as Resource:
             held.remove(key)
             just_released.insert(key)
 
-    def void release(KeyCode key):
-        let k = key.keyName()
+    def void release(T key):
+        let k = "{key:?}"
         if held.contains(k):
             held.remove(k)
             just_released.insert(k)
@@ -401,6 +451,52 @@ pub struct ButtonInput as Resource:
     def void clearFrame():
         just_pressed.clear()
         just_released.clear()
+
+    # Real Bevy's own `get_pressed()`/`get_just_pressed()` return an iterator
+    # of the actual `T` values — callers here only ever check `.len()` (real
+    # usage: `keyboard.get_pressed().len() > 0`), never the held identities
+    # themselves, so the already-string-keyed `held`/`just_pressed` sets
+    # stand in directly; `.len()` passes through to the real `HashSet::len()`.
+    req {string} getPressed():
+        held
+
+    req {string} get_pressed():
+        held
+
+    req {string} getJustPressed():
+        just_pressed
+
+    req {string} get_just_pressed():
+        just_pressed
+
+# Keyboard/mouse button state (`event.state == ButtonState.Pressed`).
+pub enum ButtonState:
+    Pressed
+    Released
+
+# Headless stand-in for Bevy's own raw keyboard event (`bevy_input::keyboard::
+# KeyboardInput`) — real per-keypress-event data (as opposed to `ButtonInput`'s
+# own per-frame held/just-pressed/just-released *state*), needed for text
+# capture (an on-screen "ask" prompt typing real characters, not just polling
+# individual `KeyCode`s). `text` mirrors real Bevy's `Key::Character`-derived,
+# already-layout-resolved field.
+pub struct KeyboardInput as Event:
+    pub ButtonState state = ButtonState.Pressed
+    pub KeyCode key_code = KeyCode.Space
+    pub string? text = nil
+
+# Headless stand-in for Bevy's `MessageReader<E>` (nee `EventReader<E>`): no
+# real windowed keyboard-event queue exists yet under `--ecs boring` (the
+# ambient `ButtonInput` state above is populated directly from winit's own
+# per-key press/release, never as a `KeyboardInput` *event* stream) — `read()`
+# always yields nothing, so a system reading one compiles and runs (just
+# never actually sees a keystroke) rather than failing to build at all. Real
+# per-keystroke text capture is a separate, larger follow-up alongside real
+# audio playback and image/texture rendering — see this file's own "Headless
+# ... Stubs" section comments for the others.
+pub struct MessageReader<T> as Resource:
+    req [T] read():
+        []
 
 # ── Headless Asset, Mesh, Audio, and UI Stubs ─────────────────────────────────
 
@@ -509,13 +605,17 @@ pub struct Anchor as Component:
 
 # ── Headless Audio Config Stubs (no real playback — see AudioPlayer above) ───
 
-pub struct Volume:
-    pub var float32 value = 1.0
+# Real Bevy's own `Volume` is an enum (`Linear(f32)`/`Decibels(f32)`) — only
+# `Linear` is stubbed (the one real Scratch sound-volume math actually needs,
+# `sound_setvolumeto`'s own `0..100` scale mapped straight to `0.0..1.0`).
+pub enum Volume:
+    Linear(float32)
 
-    type req Volume linear(float32 v):
-        Volume(value = v)
+    req float32 value():
+        match self:
+            Linear(v): v
 
-pub struct PlaybackSettings:
+pub struct PlaybackSettings as Component:
     pub var float32 volume = 1.0
     pub var float32 speed = 1.0
     pub var bool spatial = false
@@ -524,10 +624,10 @@ pub struct PlaybackSettings:
         PlaybackSettings(volume = 1.0, speed = 1.0, spatial = false)
 
     req PlaybackSettings withVolume(Volume v):
-        PlaybackSettings(volume = v.value, speed = speed, spatial = spatial)
+        PlaybackSettings(volume = v.value(), speed = speed, spatial = spatial)
 
     req PlaybackSettings with_volume(Volume v):
-        PlaybackSettings(volume = v.value, speed = speed, spatial = spatial)
+        PlaybackSettings(volume = v.value(), speed = speed, spatial = spatial)
 
     req PlaybackSettings withSpeed(float32 s):
         PlaybackSettings(volume = volume, speed = s, spatial = spatial)

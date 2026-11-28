@@ -1327,3 +1327,205 @@ def toggle(mut Flag flag):
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Regression test for `ButtonInput<T>` genericization (stdlib/ecs.br) + the `MouseButton`
+// enum it unlocks, both needed to port the sibling `scratch-boring` project's mouse-input
+// systems to `--ecs boring` (real Bevy keeps keyboard/mouse as two distinct
+// `ButtonInput<KeyCode>`/`ButtonInput<MouseButton>` resources). This hit what looked like a
+// real language limitation at first — a generic struct's own method couldn't call any method
+// on its type parameter `T`, not even built-in `Display`/`Debug` via string interpolation
+// (`"{key}"`/`"{key:?}"`, which need `T: Display`/`T: Debug`) — but turned out to already be
+// solved: `<T as Trait>` (docs/book.md's "Qualifier parameters" chapter, `struct S<T as
+// Drawable>`) bounds a struct's own type parameter exactly like this, already fully
+// implemented (`parser/mod.rs`'s `parse_type_params`, `helpers.rs`'s
+// `type_params_impl_bounded_str`) — nobody had tried it for this case before. `ButtonInput<T
+// as Debug>` plus `"{key:?}"` (instead of the old KeyCode-only `.keyName()`) is all stdlib/
+// ecs.br needed; every Boring-declared enum gets `#[derive(Debug)]` by default, and a plain
+// fieldless enum variant's Debug output is exactly its own name (`"KeyW"`, `"ArrowLeft"`),
+// matching the hardcoded strings `emit_game.rs`'s real winit keyboard-event handling already
+// uses. Also needed the same `Handle<T>`/`Assets<T>`-style `PhantomData` bridge
+// (`emit_struct.rs`) — `T` otherwise appears nowhere in `ButtonInput<T>`'s own fields, a
+// `T: ... is never used` compile error in real Rust independent of the trait-bound question.
+#[test]
+fn button_input_generic_over_keycode_and_mousebutton_compiles() {
+    const PROGRAM: &str = r#"
+@component
+data Marker:
+    pass
+
+@resource
+data ClickCount:
+    var int count = 0
+
+@game
+data ButtonInputGame:
+    string title = "ButtonInputGame"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Marker(),))
+
+@schedule(Update)
+def tick(ButtonInput<KeyCode> keyboard, ButtonInput<MouseButton> mouse_buttons, mut ClickCount clicks):
+    if keyboard.justPressed(KeyCode.Space):
+        print("space pressed")
+    if mouse_buttons.justPressed(MouseButton.Left):
+        clicks.count += 1
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_button_input_generic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--compile", "--output-dir", dir.join("out").to_str().unwrap(), file.to_str().unwrap()])
+        .output()
+        .expect("failed to build+compile with --ecs boring --compile");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    // Same source must also build cleanly under the default Bevy backend (real Bevy's own
+    // ButtonInput<T> is exactly this shape already) — both backends should agree.
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with default (bevy) backend");
+    assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Regression test for a second batch of real-world stub gaps found via
+// scratch-boring's own remaining Bevy API usage: `Window` methods (no real OS
+// window exists headlessly, so these are fixed-resolution/`nil` stand-ins —
+// see stdlib/ecs.br's own comment), `Color.with_alpha`, `Volume` as a real
+// enum (`Linear(f32)`, not a struct — real Bevy's own shape),
+// `PlaybackSettings.DESPAWN` (a bare associated constant, same convention as
+// `Transform.IDENTITY`), and the raw per-keystroke event trio
+// (`KeyboardInput`/`ButtonState`/`MessageReader<T>` — `read()` always yields
+// nothing, a real event queue is a separate, larger follow-up; see that
+// struct's own doc comment in stdlib/ecs.br).
+#[test]
+fn window_color_volume_playback_and_keyboard_event_stubs_compile_under_boring_backend() {
+    const PROGRAM: &str = r#"
+@component
+data Marker:
+    pass
+
+@resource
+data Vars:
+    var int count = 0
+
+@game
+data StubBatchGame:
+    string title = "StubBatch"
+
+@schedule(Startup)
+def setup(mut Commands commands):
+    commands.spawn((Marker(),))
+
+float32 read_window(Window w):
+    w.width() + w.height()
+
+@schedule(Update)
+def sync_mouse_state(ButtonInput<MouseButton> mouse_buttons):
+    let _ = mouse_buttons.pressed(MouseButton.Left)
+
+@schedule(Update)
+def tint(mut Marker m):
+    let c = Color.srgb(1.0, 0.0, 0.0).with_alpha(0.5)
+    let _ = c.a
+
+@schedule(Update)
+def play_a_sound(mut Commands commands, AssetServer asset_server):
+    let handle = asset_server.load("sounds/beep.ogg")
+    let base_settings = PlaybackSettings.DESPAWN
+    let settings = base_settings.with_volume(Volume.Linear(0.5))
+    commands.spawn((AudioPlayer(source = handle), settings))
+
+@schedule(Update)
+def handle_text_input(mut MessageReader<KeyboardInput> events, mut Vars vars):
+    for event in events.read():
+        if event.state == ButtonState.Pressed:
+            vars.count += 1
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_stub_batch2_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--compile", "--output-dir", dir.join("out").to_str().unwrap(), file.to_str().unwrap()])
+        .output()
+        .expect("failed to build+compile with --ecs boring --compile");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Regression test for a real bug found while testing the `ButtonInput<T>` fix above: an ECS
+// system's own `mut Resource` parameter is bound to a plain OWNED value (fetched from the
+// World by clone, `emit_boring_ecs_fn`'s own convention — real resource storage has no safe
+// `&mut T` to hand out), unlike the SAME `mut T param` convention on an ordinary (non-system)
+// function, which really is `&mut T`. Forwarding the system's own parameter by name into such
+// a function used to emit it bare (`check_mouse(mouse_buttons.clone(), clicks)`), a real
+// E0308 "expected `&mut ClickCount`, found `ClickCount`" — `emit_args_coerced_vec`
+// (emit_methods.rs) had no way to see that this particular `mut`-tracked variable, unlike an
+// ordinary function's own `mut T` parameter, was never actually a reference to begin with.
+// This also applies to (and was already being exercised correctly by) the default Bevy
+// backend's own system parameters (`Res`/`ResMut`), which share the same `in_ecs_query`/
+// `fn_current_params_mut` bookkeeping — both backends are checked here.
+#[test]
+fn mut_resource_param_forwarded_to_plain_function_gets_mut_ref() {
+    const PROGRAM: &str = r#"
+@resource
+data ClickCount:
+    var int count = 0
+
+@component
+data Marker:
+    pass
+
+@game
+data ForwardGame:
+    string title = "ForwardGame"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Marker(),))
+
+pub def check_mouse(ButtonInput<MouseButton> mouse_buttons, mut ClickCount clicks):
+    if mouse_buttons.justPressed(MouseButton.Left):
+        clicks.count += 1
+
+@schedule(Update)
+def tick(ButtonInput<MouseButton> mouse_buttons, mut ClickCount clicks):
+    check_mouse(mouse_buttons.clone(), clicks)
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_mut_res_forward_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--compile", "--output-dir", dir.join("out_boring").to_str().unwrap(), file.to_str().unwrap()])
+        .output()
+        .expect("failed to build+compile with --ecs boring --compile");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    // Transpile-only check for the default Bevy backend (matching
+    // `button_input_generic_over_keycode_and_mousebutton_compiles`'s own convention above) —
+    // a real `cargo build` would pull in the actual `bevy` crate, far slower than this test
+    // needs to prove the fix doesn't regress Bevy's own (already-correct) argument emission.
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with the default (bevy) backend");
+    assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
+    let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
+    assert!(bevy_rs.contains("check_mouse(mouse_buttons.clone(), &mut clicks)"), "expected &mut clicks in bevy output:\n{bevy_rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

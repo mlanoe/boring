@@ -1642,7 +1642,7 @@ impl Transpiler {
             self.line("let time: Time = __world.getResource(Arc::<str>::from(\"Time\")).and_then(|r| r.boring_as_any().downcast_ref::<Time>().cloned()).unwrap_or_default();");
         }
         if usage.has_input {
-            self.line("let mut input: ButtonInput = __world.getResource(Arc::<str>::from(\"ButtonInput\")).and_then(|r| r.boring_as_any().downcast_ref::<ButtonInput>().cloned()).unwrap_or_default();");
+            self.line("let mut input: ButtonInput<KeyCode> = __world.getResource(Arc::<str>::from(\"ButtonInput\")).and_then(|r| r.boring_as_any().downcast_ref::<ButtonInput<KeyCode>>().cloned()).unwrap_or_default();");
         }
 
         let mut bound_res_types: Vec<(String, String, bool)> = Vec::new();
