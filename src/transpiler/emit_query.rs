@@ -1572,6 +1572,31 @@ impl Transpiler {
         self.in_ecs_query = true;
         self.ecs_query_throws = f.throws;
 
+        // Mirror the Bevy-path `emit_ecs_fn`'s own param-mutability bookkeeping
+        // (emitted a few hundred lines above this function) so that a `mut Resource r`/
+        // `mut Component c` system parameter here is recognized as mutable by the same
+        // `fn_current_params`/`fn_current_params_mut` check `emit_method_call_fallback`
+        // (emit_methods.rs) uses for every other function body — without this, a `def`
+        // method call or field reassignment on an explicitly-`mut` resource/component
+        // parameter falsely errors "not declared `mut`" under `--ecs boring` only, since
+        // this function builds its own synthetic Rust bindings below rather than going
+        // through the ordinary per-function wrapper (`emit_top.rs`) that normally
+        // populates these sets from `f.params`.
+        let prev_fn_current_params = std::mem::take(&mut self.fn_current_params);
+        let prev_fn_current_params_mut = std::mem::take(&mut self.fn_current_params_mut);
+        let prev_fn_current_param_lines = std::mem::take(&mut self.fn_current_param_lines);
+        let prev_fn_current_param_cols = std::mem::take(&mut self.fn_current_param_cols);
+        let prev_fn_current_params_rebind_only = std::mem::take(&mut self.fn_current_params_rebind_only);
+        self.fn_current_params = f.params.iter()
+            .filter_map(|p| p.ty.as_ref().map(|ty| (p.name.clone(), ty.clone())))
+            .collect();
+        self.fn_current_param_lines = f.params.iter().map(|p| (p.name.clone(), p.line)).collect();
+        self.fn_current_param_cols = f.params.iter().map(|p| (p.name.clone(), p.col)).collect();
+        self.fn_current_params_mut = f.params.iter()
+            .filter(|p| p.mutable)
+            .map(|p| p.name.clone())
+            .collect();
+
         self.line("let mut __commands = Commands::new();");
         if usage.has_time {
             self.line("let time: Time = __world.getResource(Arc::<str>::from(\"Time\")).and_then(|r| r.boring_as_any().downcast_ref::<Time>().cloned()).unwrap_or_default();");
@@ -1763,6 +1788,11 @@ impl Transpiler {
         self.known_local_vars = saved_locals;
         self.var_struct_types = saved_var_struct_types;
         self.var_struct_type = saved_var_struct_type;
+        self.fn_current_params = prev_fn_current_params;
+        self.fn_current_params_mut = prev_fn_current_params_mut;
+        self.fn_current_param_lines = prev_fn_current_param_lines;
+        self.fn_current_param_cols = prev_fn_current_param_cols;
+        self.fn_current_params_rebind_only = prev_fn_current_params_rebind_only;
 
         self.indent -= 1;
         self.line("}");

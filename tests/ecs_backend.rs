@@ -153,6 +153,81 @@ fn build_switches_between_bevy_and_boring_ecs_backends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Regression test for a real bug found while porting the sibling `scratch-boring`
+// project to `--ecs boring`: a system parameter explicitly declared `mut SomeResource
+// paramName` (not the ambient ad hoc `score += 10` resource-by-name sugar) used to be
+// bound to a mutable Rust local by `emit_boring_ecs_fn` without that mutability ever
+// being registered in Boring's own `fn_current_params`/`fn_current_params_mut`
+// bookkeeping — the same bookkeeping the Bevy-backend path (`emit_ecs_fn`) populates
+// from `f.params` directly. The result was a false "not declared `mut`" checker error
+// on both a `def` method call *and* a field reassignment through such a parameter,
+// under `--ecs boring` only (the identical source built with zero errors under the
+// default Bevy backend, confirming this was a backend-parity bug, not a source bug).
+#[test]
+fn mut_resource_param_method_call_and_field_assign_transpile_under_boring_backend() {
+    const PROGRAM: &str = r#"
+@resource
+data Tally:
+    var int count = 0
+
+    def bump():
+        count += 1
+
+@component
+data Marker:
+    pass
+
+@game
+data MutParamGame:
+    string title = "MutParam"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Marker(),))
+
+@schedule(Update)
+def touch(mut Tally tally):
+    tally.bump()
+    tally.count += 10
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_mut_param_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    let boring_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs boring");
+    assert!(
+        boring_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&boring_out.stderr)
+    );
+
+    // Same source must also build cleanly under the default Bevy backend — both
+    // backends should agree, since the parameter genuinely is declared `mut`.
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with default (bevy) backend");
+    assert!(
+        bevy_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&bevy_out.stderr)
+    );
+
+    let run_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .env("BORING_ECS_FRAMES", "3")
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run with --ecs boring");
+    assert!(run_out.status.success(), "stderr: {}", String::from_utf8_lossy(&run_out.stderr));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn stdlib_boring_ecs_direct_import_works_in_interpreter() {
     let dir = std::env::temp_dir().join(format!("boring_ecs_stdlib_{}", std::process::id()));
@@ -1022,7 +1097,13 @@ fn breakout_boring_window_transpiles_cleanly() {
         .parent()
         .unwrap()
         .join("breakout-boring/boring/breakout.br");
-    assert!(breakout_src.exists(), "missing {:?}", breakout_src);
+    // `CARGO_MANIFEST_DIR`'s parent is only the real sibling-projects root in an
+    // ordinary checkout — inside a git worktree (`.claude/worktrees/<name>`) it
+    // resolves one level too shallow, so skip rather than hard-fail there, same
+    // as `breakout_boring_runs_headless_in_interpreter` above.
+    if !breakout_src.exists() {
+        return;
+    }
 
     let dir = std::env::temp_dir().join("boring_ecs_breakout_win_test");
     let _ = std::fs::remove_dir_all(&dir);
@@ -1051,6 +1132,51 @@ fn breakout_boring_window_transpiles_cleanly() {
     let ecs_rs = std::fs::read_to_string(dir.join("src/ecs.rs")).unwrap();
     assert!(ecs_rs.contains("pub struct Framebuffer"), "expected Framebuffer in ecs.rs");
     assert!(ecs_rs.contains("impl Vec2 { pub const ONE: Vec2"), "expected Vec2::ONE");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Strictly stronger than `breakout_boring_window_transpiles_cleanly` above: that test
+// only checks the generated Rust *text* for expected substrings, which would stay green
+// even if the generated code didn't actually compile. This one runs a real `cargo build`
+// (via `boring build --ecs boring --window --compile`) against the real sibling
+// `breakout-boring` project's own source, proving the whole game — including its
+// `AssetServer`/`Handle<AudioSource>`/`Assets<Mesh>`/`Assets<ColorMaterial>`/`AudioPlayer`
+// usage, all backed by `stdlib/ecs.br`'s headless stubs rather than real Bevy — compiles
+// end to end with zero `bevy`/`bevy_ecs` dependency (confirmed via `cargo build`, no
+// network access needed beyond the generated `winit`/`softbuffer` deps already proven by
+// `windowed_2d_render_build_adds_window_deps` above).
+#[test]
+fn breakout_boring_window_compiles_with_cargo() {
+    let breakout_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("breakout-boring/boring/breakout.br");
+    if !breakout_src.exists() {
+        return;
+    }
+
+    let dir = std::env::temp_dir().join("boring_ecs_breakout_win_compile_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args([
+            "build",
+            "--ecs",
+            "boring",
+            "--window",
+            "--compile",
+            "--output-dir",
+            dir.to_str().unwrap(),
+            breakout_src.to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed to build+compile breakout with --ecs boring --window --compile");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let cargo_toml = std::fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    assert!(!cargo_toml.contains("bevy"), "expected zero bevy dependency:\n{cargo_toml}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
