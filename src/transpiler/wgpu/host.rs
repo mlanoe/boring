@@ -270,11 +270,63 @@ impl<'a> HostEmitter<'a> {
         self.line("    queue: std::sync::Arc<wgpu::Queue>,");
         self.line("    encoder: wgpu::CommandEncoder,");
         self.line("    n: usize,");
-        self.line("    params_ptrs: std::collections::HashSet<usize>,");
+        self.line("}");
+        self.line("struct __BoringParamsSlab {");
+        self.line("    buf: std::sync::Arc<wgpu::Buffer>,");
+        self.line("    cap: u64,");
+        self.line("    cursor: u64,");
         self.line("}");
         self.line("thread_local! {");
         self.line("    static __BORING_WGPU_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };");
         self.line("    static __BORING_WGPU_BATCH: std::cell::RefCell<Option<__BoringWgpuBatch>> = const { std::cell::RefCell::new(None) };");
+        self.line("    static __BORING_PARAMS_SLAB: std::cell::RefCell<Option<__BoringParamsSlab>> = const { std::cell::RefCell::new(None) };");
+        self.line("}");
+        self.line("fn __boring_params_slab_buf(device: &wgpu::Device) -> std::sync::Arc<wgpu::Buffer> {");
+        self.line("    __BORING_PARAMS_SLAB.with(|s| {");
+        self.line("        let mut slot = s.borrow_mut();");
+        self.line("        let slab = slot.get_or_insert_with(|| {");
+        self.line("            let cap = 4u64 * 1024 * 1024;");
+        self.line("            __BoringParamsSlab {");
+        self.line("                buf: std::sync::Arc::new(device.create_buffer(&wgpu::BufferDescriptor {");
+        self.line("                    label: None,");
+        self.line("                    size: cap,");
+        self.line("                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,");
+        self.line("                    mapped_at_creation: false,");
+        self.line("                })),");
+        self.line("                cap,");
+        self.line("                cursor: 0,");
+        self.line("            }");
+        self.line("        });");
+        self.line("        std::sync::Arc::clone(&slab.buf)");
+        self.line("    })");
+        self.line("}");
+        self.line("fn __boring_params_alloc(device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> u32 {");
+        self.line("    let aligned = ((bytes.len() as u64 + 255) & !255).max(256);");
+        self.line("    __BORING_PARAMS_SLAB.with(|s| {");
+        self.line("        let mut slot = s.borrow_mut();");
+        self.line("        let slab = slot.get_or_insert_with(|| {");
+        self.line("            let cap = 4u64 * 1024 * 1024;");
+        self.line("            __BoringParamsSlab {");
+        self.line("                buf: std::sync::Arc::new(device.create_buffer(&wgpu::BufferDescriptor {");
+        self.line("                    label: None,");
+        self.line("                    size: cap,");
+        self.line("                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,");
+        self.line("                    mapped_at_creation: false,");
+        self.line("                })),");
+        self.line("                cap,");
+        self.line("                cursor: 0,");
+        self.line("            }");
+        self.line("        });");
+        self.line("        if slab.cursor + aligned > slab.cap {");
+        self.line("            __boring_wgpu_commit();");
+        self.line("            let _ = device.poll(wgpu::MaintainBase::Wait);");
+        self.line("            slab.cursor = 0;");
+        self.line("        }");
+        self.line("        let off = slab.cursor;");
+        self.line("        slab.cursor += aligned;");
+        self.line("        queue.write_buffer(&slab.buf, off, bytes);");
+        self.line("        off as u32");
+        self.line("    })");
         self.line("}");
         self.line("fn __boring_wgpu_commit() {");
         self.line("    let batch = __BORING_WGPU_BATCH.with(|b| b.borrow_mut().take());");
@@ -442,7 +494,7 @@ impl<'a> HostEmitter<'a> {
             }
         }
         if !params_fields.is_empty() {
-            self.line("    params_buf: wgpu::Buffer,");
+            self.line("    params_buf: std::sync::Arc<wgpu::Buffer>,");
         }
         self.line("}");
         self.blank();
@@ -575,17 +627,7 @@ impl<'a> HostEmitter<'a> {
         // buffer created with only `UNIFORM` usage can't satisfy a storage
         // binding at bind-group-creation time.
         if !params_fields.is_empty() {
-            let usage = if super::kernel_params_use_storage(decl) {
-                "wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST"
-            } else {
-                "wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST"
-            };
-            self.line("        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {");
-            self.line("            label: None,");
-            self.line(&format!("            size: std::mem::size_of::<{}Params>() as u64,", name));
-            self.line(&format!("            usage: {},", usage));
-            self.line("            mapped_at_creation: false,");
-            self.line("        });");
+            self.line("        let params_buf = __boring_params_slab_buf(&device);");
         }
         self.blank();
 
@@ -631,22 +673,22 @@ impl<'a> HostEmitter<'a> {
         // Explicit layout holding every binding the host binds: the automatic one drops a
         // binding the entry point never touches, and `new()`/`rebuild_bind_group` bind all
         // of the kernel's buffer fields (an unused one used to fail bind group creation).
-        self.line("            let layout_entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {");
+        self.line("            let layout_entry = |binding: u32, ty: wgpu::BufferBindingType, has_dynamic_offset: bool| wgpu::BindGroupLayoutEntry {");
         self.line("                binding,");
         self.line("                visibility: wgpu::ShaderStages::COMPUTE,");
-        self.line("                ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },");
+        self.line("                ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset, min_binding_size: None },");
         self.line("                count: None,");
         self.line("            };");
         self.line("            let layout_entries = [");
         let mut layout_idx: u32 = 0;
         for f in &buf_fields {
             let read_only = super::device::wgsl_buffer_type(f).0 == "read";
-            self.line(&format!("                layout_entry({layout_idx}, wgpu::BufferBindingType::Storage {{ read_only: {read_only} }}),"));
+            self.line(&format!("                layout_entry({layout_idx}, wgpu::BufferBindingType::Storage {{ read_only: {read_only} }}, false),"));
             layout_idx += 1;
         }
         if !params_fields.is_empty() {
             let ty = if super::kernel_params_use_storage(decl) { "wgpu::BufferBindingType::Storage { read_only: true }" } else { "wgpu::BufferBindingType::Uniform" };
-            self.line(&format!("                layout_entry({layout_idx}, {ty}),"));
+            self.line(&format!("                layout_entry({layout_idx}, {ty}, true),"));
         }
         self.line("            ];");
         self.line("            let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &layout_entries });");
@@ -777,13 +819,6 @@ impl<'a> HostEmitter<'a> {
         // KernelError::LaunchError can be told apart instead of collapsing into
         // one generic "kernel dispatch rejected" string, as this used to.
         self.line("        let __batch_limit = __BORING_WGPU_BATCH_LIMIT.with(|l| l.get());");
-        if !params_fields.is_empty() {
-            self.line("        if __batch_limit > 1 {");
-            self.line("            let __pptr = (&self.params_buf as *const wgpu::Buffer) as usize;");
-            self.line("            let __conflict = __BORING_WGPU_BATCH.with(|b| b.borrow().as_ref().is_some_and(|batch| batch.params_ptrs.contains(&__pptr)));");
-            self.line("            if __conflict { __boring_wgpu_commit(); }");
-            self.line("        }");
-        }
         self.line("        if __batch_limit <= 1 {");
         self.line("            __boring_wgpu_commit();");
         self.line("            self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);");
@@ -825,13 +860,14 @@ impl<'a> HostEmitter<'a> {
                 }
             }
             self.line("        };");
-                self.line("        self.queue.write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&params));");
+            self.line("        let __params_off = __boring_params_alloc(&self.device, &self.queue, bytemuck::bytes_of(&params));");
         }
         self.blank();
 
         self.line("        self.ensure_bind_group();");
         self.line("        let __bg_guard = self.bind_group.borrow();");
         self.line("        let __bg_ref = __bg_guard.as_ref().unwrap();");
+        let dyn_offsets = if params_fields.is_empty() { "&[]" } else { "&[__params_off]" };
         self.line("        if __batch_limit > 1 {");
         self.line("            let __need_commit = __BORING_WGPU_BATCH.with(|b| {");
         self.line("                let mut slot = b.borrow_mut();");
@@ -839,15 +875,11 @@ impl<'a> HostEmitter<'a> {
         self.line("                    queue: std::sync::Arc::clone(&self.queue),");
         self.line("                    encoder: self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None }),");
         self.line("                    n: 0,");
-        self.line("                    params_ptrs: std::collections::HashSet::new(),");
         self.line("                });");
-        if !params_fields.is_empty() {
-            self.line("                batch.params_ptrs.insert((&self.params_buf as *const wgpu::Buffer) as usize);");
-        }
         self.line("                {");
         self.line("                    let mut cpass = batch.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });");
         self.line("                    cpass.set_pipeline(pipeline);");
-        self.line("                    cpass.set_bind_group(0, __bg_ref, &[]);");
+        self.line(&format!("                    cpass.set_bind_group(0, __bg_ref, {dyn_offsets});"));
         self.line("                    cpass.dispatch_workgroups(gx, gy, gz);");
         self.line("                }");
         self.line("                batch.n += 1;");
@@ -860,7 +892,7 @@ impl<'a> HostEmitter<'a> {
         self.line("        {");
         self.line("            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });");
         self.line("            cpass.set_pipeline(pipeline);");
-        self.line("            cpass.set_bind_group(0, __bg_ref, &[]);");
+        self.line(&format!("            cpass.set_bind_group(0, __bg_ref, {dyn_offsets});"));
         self.line("            cpass.dispatch_workgroups(gx, gy, gz);");
         self.line("        }");
         self.line("        self.queue.submit(std::iter::once(encoder.finish()));");
@@ -903,9 +935,10 @@ impl<'a> HostEmitter<'a> {
             ));
         }
         if has_params {
+            let decl_name = &decl.name;
             self.line(&format!(
-                "        entries.push(wgpu::BindGroupEntry {{ binding: {}, resource: self.params_buf.as_entire_binding() }});",
-                buf_fields.len()
+                "        entries.push(wgpu::BindGroupEntry {{ binding: {}, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {{ buffer: &self.params_buf, offset: 0, size: std::num::NonZeroU64::new(std::mem::size_of::<{}Params>() as u64) }}) }});",
+                buf_fields.len(), decl_name
             ));
         }
         self.line("        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {");

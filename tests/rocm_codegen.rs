@@ -1641,7 +1641,7 @@ fn rocblas_opt_in_checks_tensile_arch_before_creating_a_handle() {
     assert!(host.contains("fn __boring_hip_gcn_arch_name"), "{host}");
     assert!(host.contains("fn __boring_rocblas_tensile_available"), "{host}");
     assert!(host.contains("__boring_hip_gcn_arch_name(0)"), "{host}");
-    assert!(host.contains("no rocBLAS Tensile kernel library was found"), "{host}");
+    assert!(host.contains("no matching rocBLAS/hipBLASLt kernel library was found"), "{host}");
     // The check must run before the module/kernels load, not after.
     let check_pos = host.find("__boring_rocblas_tensile_available(base)").expect("arch check present");
     let module_pos = host.find("ctx.load_module(BORING_HIP_CO)").expect("module load present");

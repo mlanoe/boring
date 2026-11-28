@@ -2512,6 +2512,7 @@ impl HostEmitter {
             f.return_ty.as_ref(), resident_elem.as_deref(), resident_tuple.as_ref(),
             elem_rust_type, rust_type,
         );
+        let ret_is_unit = plain_ret == "()";
         // `throws` → `Result<T, Box<dyn std::error::Error + Send + Sync>>`, matching this backend's
         // existing convention for fallible code (kernel constructors, `main()` — see
         // `emit_kernel_new`/`emit_program`). Previously ignored entirely: every
@@ -2553,45 +2554,7 @@ impl HostEmitter {
                 }
             }
         }
-        let len = f.body.len();
-        for (i, stmt) in f.body.iter().enumerate() {
-            if i + 1 == len {
-                // A throws function's tail expression is its `Ok(...)` value (any
-                // early exit already went through `Stmt::Return`/`Stmt::Throw` above).
-                // Resident-returning: wrap in `BoringKernelArg::Host(...)` too (see
-                // `resident_elem`'s doc comment above).
-                if f.throws {
-                    if let Stmt::Expr(e) = stmt {
-                        let wrapped = if let Some(tuple) = self.try_resident_tuple_expr(e) {
-                            tuple
-                        } else if self.in_resident_return {
-                            match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
-                                .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
-                                let s = self.expr(e);
-                                format!("BoringKernelArg::Host({})", s)
-                            })
-                        } else {
-                            self.expr(e)
-                        };
-                        self.line(&format!("Ok({})", wrapped));
-                        continue;
-                    }
-                } else if self.in_resident_return {
-                    if let Stmt::Expr(e) = stmt {
-                        let wrapped = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
-                            .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
-                            let s = self.expr(e);
-                            format!("BoringKernelArg::Host({})", s)
-                        });
-                        self.line(&wrapped);
-                        continue;
-                    }
-                }
-                self.emit_stmt_last(stmt);
-            } else {
-                self.emit_stmt(stmt);
-            }
-        }
+        self.emit_fn_tail_block(&f.body, ret_is_unit);
         self.self_type = outer_self_type;
         self.tenv.restore_locals(outer_tenv_locals);
         self.in_throws = outer_in_throws;
@@ -2981,6 +2944,77 @@ impl HostEmitter {
             ))
         } else {
             Some(format!("{var_name} = {var_name}.__boring_launch({block}, {grid}, {after_arg}, {priority_arg})?.inner"))
+        }
+    }
+
+    fn emit_fn_tail_block(&mut self, stmts: &[Stmt], ret_is_unit: bool) {
+        let len = stmts.iter().rposition(|s| !matches!(s, Stmt::Comment(_))).map_or(0, |i| i + 1);
+        if len == 0 {
+            if self.in_throws && ret_is_unit {
+                self.line("Ok(())");
+            }
+            return;
+        }
+        for (idx, s) in stmts.iter().enumerate().take(len) {
+            if idx + 1 == len {
+                self.emit_fn_tail_stmt(s, ret_is_unit);
+            } else {
+                self.emit_stmt(s);
+            }
+        }
+    }
+
+    fn emit_fn_tail_stmt(&mut self, stmt: &Stmt, ret_is_unit: bool) {
+        if self.in_throws {
+            if let Stmt::Expr(e) = stmt {
+                let wrapped = if let Some(tuple) = self.try_resident_tuple_expr(e) {
+                    tuple
+                } else if self.in_resident_return {
+                    match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
+                        .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
+                        let s = self.expr(e);
+                        format!("BoringKernelArg::Host({})", s)
+                    })
+                } else {
+                    self.expr(e)
+                };
+                self.line(&format!("Ok({})", wrapped));
+                return;
+            }
+        } else if self.in_resident_return {
+            if let Stmt::Expr(e) = stmt {
+                let wrapped = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
+                    .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
+                    let s = self.expr(e);
+                    format!("BoringKernelArg::Host({})", s)
+                });
+                self.line(&wrapped);
+                return;
+            }
+        }
+        if let Stmt::If(i) = stmt {
+            if let Some(else_body) = &i.else_body {
+                for (idx, (cond, body)) in i.branches.iter().enumerate() {
+                    let c = self.expr(cond);
+                    if idx == 0 { self.line(&format!("if {} {{", c)); }
+                    else        { self.line(&format!("}} else if {} {{", c)); }
+                    self.indent += 1;
+                    self.emit_fn_tail_block(body, ret_is_unit);
+                    self.indent -= 1;
+                }
+                self.line("} else {");
+                self.indent += 1;
+                self.emit_fn_tail_block(else_body, ret_is_unit);
+                self.indent -= 1;
+                self.line("}");
+                return;
+            }
+        }
+        self.emit_stmt_last(stmt);
+        if self.in_throws && ret_is_unit
+            && !matches!(stmt, Stmt::Expr(_) | Stmt::Return(_) | Stmt::Throw(_) | Stmt::Match(_))
+        {
+            self.line("Ok(())");
         }
     }
 

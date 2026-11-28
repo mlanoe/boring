@@ -275,11 +275,64 @@ fn emit_build_rs(tf32: bool, half_wmma: bool) -> String {
 use std::process::Command;
 use std::path::PathBuf;
 
+// On Windows, nvcc shells out to `cl.exe` as its host compiler via a bare PATH
+// lookup -- unlike the ROCm backend's `hipcc`, it has no install-root fallback
+// of its own, so it fails with "Cannot find compiler 'cl.exe' in PATH" on any
+// machine where Visual Studio's Build Tools are installed but PATH was never
+// set up for them (confirmed on a real machine: VS 2022 Build Tools present,
+// `cl.exe` reachable and working once its directory is added, but absent from
+// PATH by default -- vcvarsall.bat/the Developer Command Prompt is the normal
+// way to get it there, and nothing requires a user to have run either before
+// `cargo build`). `vswhere.exe` (installed by every VS 2017+ installer at this
+// fixed path) finds the latest VS install with the C++ build tools component;
+// from there the newest `VC/Tools/MSVC/<version>/bin/Hostx64/x64` holds
+// `cl.exe`. Appended (not prepended) to nvcc's own PATH so an already-correct
+// environment (e.g. a real Developer Command Prompt, or a different `cl.exe`
+// the user put first on purpose) is never overridden by this fallback.
+fn windows_msvc_bin_dir() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let vswhere = PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
+    if !vswhere.is_file() {
+        return None;
+    }
+    let output = Command::new(vswhere)
+        .args([
+            "-latest", "-products", "*",
+            "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+            "-property", "installationPath",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let install_path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if install_path.is_empty() {
+        return None;
+    }
+    let msvc_root = PathBuf::from(install_path).join("VC").join("Tools").join("MSVC");
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(&msvc_root).ok()?.flatten().map(|e| e.path()).collect();
+    versions.sort();
+    let bin = versions.pop()?.join("bin").join("Hostx64").join("x64");
+    bin.join("cl.exe").is_file().then_some(bin)
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=kernels/main.cu");
 
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR not set");
     let ptx_path = PathBuf::from(&out_dir).join("main.ptx");
+
+    let nvcc_path = match windows_msvc_bin_dir() {
+        Some(msvc_bin) => {
+            let mut paths: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+            paths.push(msvc_bin);
+            std::env::join_paths(paths).ok()
+        }
+        None => None,
+    };
 
     // Architectures to try in order; "" means nvcc's default. Newer toolkits
     // drop old targets (CUDA 13 rejects sm_70), so a later candidate is a fallback.
@@ -287,6 +340,9 @@ fn main() {
     let mut compiled = false;
     for arch in candidates {
         let mut command = Command::new("nvcc");
+        if let Some(path) = &nvcc_path {
+            command.env("PATH", path);
+        }
         command.args(["--ptx", "-O2"]);
         if !arch.is_empty() {
             command.arg(arch);

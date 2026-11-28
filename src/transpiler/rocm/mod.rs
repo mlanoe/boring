@@ -338,8 +338,8 @@ fn main() {
 
     // The ROCm Windows installer sets HIP_PATH, not ROCM_PATH (ROCM_PATH is
     // the Linux installer's convention) -- fall back to it before falling
-    // back further to a bare default, mirroring host.rs's identical
-    // ROCM_PATH/HIP_PATH/default chain for __boring_rocblas_tensile_available.
+    // back further to a bare default, mirroring an identical chain used
+    // elsewhere in this generated project for its own optional checks.
     let rocm_path = std::env::var("ROCM_PATH")
         .or_else(|_| std::env::var("HIP_PATH"))
         .unwrap_or_else(|_| if cfg!(windows) { String::new() } else { "/opt/rocm".to_string() });

@@ -1863,11 +1863,15 @@ impl DeviceEmitter {
     /// elsewhere in this file, so arithmetic mixing a packed-buffer read with an
     /// ordinary scalar of the same declared Boring type stays well-typed in WGSL.
     fn packed_byte_read(arr_name: &str, idx_s: &str, kind: PackedByteKind, atomic: bool) -> String {
-        let per_word = kind.elems_per_word();
         let bits = kind.bits();
-        let word = format!("{}[u32({}) / {}u]", arr_name, idx_s, per_word);
+        let (word_shift, elem_mask, bit_shift) = if kind.elems_per_word() == 4 {
+            (2u32, 3u32, 3u32)
+        } else {
+            (1u32, 1u32, 4u32)
+        };
+        let word = format!("{}[u32({}) >> {}u]", arr_name, idx_s, word_shift);
         let word = if atomic { format!("atomicLoad(&{})", word) } else { word };
-        let offset = format!("((u32({}) % {}u) * {}u)", idx_s, per_word, bits);
+        let offset = format!("((u32({}) & {}u) << {}u)", idx_s, elem_mask, bit_shift);
         if kind.signed() {
             format!("extractBits(bitcast<i32>({}), {}, {}u)", word, offset, bits)
         } else {

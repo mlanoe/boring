@@ -2674,59 +2674,7 @@ impl HostEmitter {
                 }
             }
         }
-        // Trailing comments emit nothing; the last real statement is the tail.
-        let len = f.body.iter().rposition(|s| !matches!(s, Stmt::Comment(_))).map_or(0, |i| i + 1);
-        for (i, stmt) in f.body.iter().enumerate().take(len) {
-            if i + 1 == len {
-                if f.throws {
-                    if let Stmt::Expr(e) = stmt {
-                        // Converts this backend's own native `f32` buffer element
-                        // to the `f64` every general-spliced caller expects (see
-                        // `general_host_elem_type`'s doc) -- a no-op cast when the
-                        // element type already matches (e.g. int arrays). Tries
-                        // `try_resident_field_expr` FIRST, before emitting the
-                        // materializing read at all -- see its doc comment.
-                        let wrapped = if let Some(tuple) = self.try_resident_tuple_expr(e) {
-                            tuple
-                        } else if self.in_resident_return.is_some() {
-                            if let Some(resident) = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }.or_else(|| self.try_resident_field_expr(e)) {
-                                resident
-                            } else {
-                                let s = self.expr(e);
-                                let elem = self.in_resident_return.clone().unwrap();
-                                format!("BoringKernelArg::Host(({}).iter().map(|&x| x as {elem}).collect::<Vec<{elem}>>())", s)
-                            }
-                        } else {
-                            self.expr(e)
-                        };
-                        self.line(&format!("Ok({})", wrapped));
-                        continue;
-                    }
-                } else if let Some(elem) = self.in_resident_return.clone() {
-                    if let Stmt::Expr(e) = stmt {
-                        let wrapped = if let Some(resident) = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }.or_else(|| self.try_resident_field_expr(e)) {
-                            resident
-                        } else {
-                            let s = self.expr(e);
-                            format!("BoringKernelArg::Host(({}).iter().map(|&x| x as {elem}).collect::<Vec<{elem}>>())", s)
-                        };
-                        self.line(&wrapped);
-                        continue;
-                    }
-                }
-                self.emit_stmt_last(stmt);
-                // A `throws` function with no return value whose last statement is
-                // not itself an expression (a trailing `with`/`for`/`let`/...) still
-                // has to end in `Ok(())`.
-                if f.throws && ret_is_unit
-                    && !matches!(stmt, Stmt::Expr(_) | Stmt::Return(_) | Stmt::Throw(_) | Stmt::Match(_))
-                {
-                    self.line("Ok(())");
-                }
-            } else {
-                self.emit_stmt(stmt);
-            }
-        }
+        self.emit_fn_tail_block(&f.body, ret_is_unit);
         self.self_type = outer_self_type;
         self.tenv.restore_locals(outer_tenv_locals);
         self.in_throws = outer_in_throws;
@@ -3226,6 +3174,80 @@ impl HostEmitter {
             format!("{var_name}.__boring_launch({block}, {grid}, &[])?")
         };
         Some(launch)
+    }
+
+    fn emit_fn_tail_block(&mut self, stmts: &[Stmt], ret_is_unit: bool) {
+        let len = stmts.iter().rposition(|s| !matches!(s, Stmt::Comment(_))).map_or(0, |i| i + 1);
+        if len == 0 {
+            if self.in_throws && ret_is_unit {
+                self.line("Ok(())");
+            }
+            return;
+        }
+        for (idx, s) in stmts.iter().enumerate().take(len) {
+            if idx + 1 == len {
+                self.emit_fn_tail_stmt(s, ret_is_unit);
+            } else {
+                self.emit_stmt(s);
+            }
+        }
+    }
+
+    fn emit_fn_tail_stmt(&mut self, stmt: &Stmt, ret_is_unit: bool) {
+        if self.in_throws {
+            if let Stmt::Expr(e) = stmt {
+                let wrapped = if let Some(tuple) = self.try_resident_tuple_expr(e) {
+                    tuple
+                } else if self.in_resident_return.is_some() {
+                    if let Some(resident) = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }.or_else(|| self.try_resident_field_expr(e)) {
+                        resident
+                    } else {
+                        let s = self.expr(e);
+                        let elem = self.in_resident_return.clone().unwrap();
+                        format!("BoringKernelArg::Host(({}).iter().map(|&x| x as {elem}).collect::<Vec<{elem}>>())", s)
+                    }
+                } else {
+                    self.expr(e)
+                };
+                self.line(&format!("Ok({})", wrapped));
+                return;
+            }
+        } else if let Some(elem) = self.in_resident_return.clone() {
+            if let Stmt::Expr(e) = stmt {
+                let wrapped = if let Some(resident) = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }.or_else(|| self.try_resident_field_expr(e)) {
+                    resident
+                } else {
+                    let s = self.expr(e);
+                    format!("BoringKernelArg::Host(({}).iter().map(|&x| x as {elem}).collect::<Vec<{elem}>>())", s)
+                };
+                self.line(&wrapped);
+                return;
+            }
+        }
+        if let Stmt::If(i) = stmt {
+            if let Some(else_body) = &i.else_body {
+                for (idx, (cond, body)) in i.branches.iter().enumerate() {
+                    let c = self.expr(cond);
+                    if idx == 0 { self.line(&format!("if {} {{", c)); }
+                    else        { self.line(&format!("}} else if {} {{", c)); }
+                    self.indent += 1;
+                    self.emit_fn_tail_block(body, ret_is_unit);
+                    self.indent -= 1;
+                }
+                self.line("} else {");
+                self.indent += 1;
+                self.emit_fn_tail_block(else_body, ret_is_unit);
+                self.indent -= 1;
+                self.line("}");
+                return;
+            }
+        }
+        self.emit_stmt_last(stmt);
+        if self.in_throws && ret_is_unit
+            && !matches!(stmt, Stmt::Expr(_) | Stmt::Return(_) | Stmt::Throw(_) | Stmt::Match(_))
+        {
+            self.line("Ok(())");
+        }
     }
 
     fn emit_stmt_last(&mut self, stmt: &Stmt) {

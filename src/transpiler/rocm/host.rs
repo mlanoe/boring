@@ -172,9 +172,31 @@ fn __boring_rocblas_tensile_available(arch_base: &str) -> bool {
         return true; // can't locate the install -- don't block a setup we can't verify
     }
     let root = root.trim_end_matches(['/', '\\']);
-    let lib_dir = if cfg!(windows) { format!("{root}/bin/rocblas/library") } else { format!("{root}/lib/rocblas/library") };
+    let bin_or_lib = if cfg!(windows) { "bin" } else { "lib" };
+    let lib_dir = format!("{root}/{bin_or_lib}/rocblas/library");
     let Ok(entries) = std::fs::read_dir(&lib_dir) else { return true }; // can't verify -- don't block a working setup
-    entries.flatten().any(|e| e.file_name().to_string_lossy().contains(arch_base))
+    if !entries.flatten().any(|e| e.file_name().to_string_lossy().contains(arch_base)) {
+        return false;
+    }
+    // Newer rocBLAS builds (5.x+, confirmed on version 5.6.0) route float GEMM
+    // through hipBLASLt, a separate library with its own per-architecture
+    // kernel set -- confirmed on a real gfx1032/RX 6600 card: the classic
+    // Tensile check above passed (a matching gfx1032 library genuinely exists
+    // and loads), but rocblas_sgemm still failed every time with
+    // rocblas_status_internal_error, because the actual GEMM call is routed to
+    // hipBLASLt instead, whose own "library" directory ships RDNA3/CDNA
+    // architectures only (gfx11xx, gfx908, gfx90a) -- no RDNA2 (gfx10xx) at
+    // all. Without this second check, the guard above reported "available",
+    // `rocblas_create_handle` succeeded, and every single `rocblas_sgemm` call
+    // afterwards silently failed and fell back to the scalar kernel -- with no
+    // diagnostic ever surfaced, unlike the clean, actionable error this
+    // function exists to give instead. Only present at all when a rocBLAS
+    // build actually depends on hipBLASLt; an install that doesn't ship it
+    // (e.g. the official ROCm 6.4 Windows installer) skips this check
+    // entirely, same permissive default as everything else here.
+    let hipblaslt_dir = format!("{root}/{bin_or_lib}/hipblaslt/library");
+    let Ok(hipblaslt_entries) = std::fs::read_dir(&hipblaslt_dir) else { return true };
+    hipblaslt_entries.flatten().any(|e| e.file_name().to_string_lossy().contains(arch_base))
 }
 "#;
 
@@ -342,7 +364,14 @@ impl HipContext {
         unsafe {
             __boring_hip_check(__boring_hip_ffi::hipStreamCreateWithPriority(&mut raw, 0, priority))?;
         }
-        Ok(Arc::new(HipStream { raw, _ctx: Arc::clone(self) }))
+        Ok(Arc::new(HipStream {
+            raw,
+            _ctx: Arc::clone(self),
+            pool: std::sync::Mutex::new(HipStreamPool {
+                buckets: std::collections::HashMap::new(),
+                total_bytes: 0,
+            }),
+        }))
     }
 
     fn load_module(self: &Arc<Self>, image: &[u8]) -> Result<Arc<HipModule>, HipError> {
@@ -424,11 +453,87 @@ impl HipContext {
     }
 }
 
-struct HipStream { raw: __boring_hip_ffi::hipStream_t, _ctx: Arc<HipContext> }
+struct HipStreamPool {
+    buckets: std::collections::HashMap<usize, Vec<*mut c_void>>,
+    total_bytes: usize,
+}
+// Raw HIP device pointers in the pool are thread-safe to transfer/free across threads.
+unsafe impl Send for HipStreamPool {}
+
+struct HipStream {
+    raw: __boring_hip_ffi::hipStream_t,
+    _ctx: Arc<HipContext>,
+    pool: std::sync::Mutex<HipStreamPool>,
+}
 unsafe impl Send for HipStream {}
 unsafe impl Sync for HipStream {}
 
+impl Drop for HipStream {
+    fn drop(&mut self) {
+        if let Ok(mut pool) = self.pool.lock() {
+            for (_, ptrs) in pool.buckets.drain() {
+                for ptr in ptrs {
+                    unsafe { let _ = __boring_hip_ffi::hipFree(ptr); }
+                }
+            }
+            pool.total_bytes = 0;
+        }
+    }
+}
+
 impl HipStream {
+    fn pool_bucket_bytes(byte_len: usize) -> usize {
+        let n = byte_len.max(256);
+        if n <= 65536 {
+            n.next_power_of_two()
+        } else {
+            (n + 4095) & !4095
+        }
+    }
+
+    fn alloc_raw(&self, byte_len: usize) -> Result<(*mut c_void, usize), HipError> {
+        let bucket = Self::pool_bucket_bytes(byte_len);
+        if let Ok(mut pool) = self.pool.lock() {
+            if let Some(vec) = pool.buckets.get_mut(&bucket) {
+                if let Some(ptr) = vec.pop() {
+                    pool.total_bytes = pool.total_bytes.saturating_sub(bucket);
+                    return Ok((ptr, bucket));
+                }
+            }
+        }
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        let code = unsafe { __boring_hip_ffi::hipMalloc(&mut ptr, bucket) };
+        if code != 0 {
+            // Reclaim all cached buffers and retry once before failing with OOM.
+            if let Ok(mut pool) = self.pool.lock() {
+                for (_, ptrs) in pool.buckets.drain() {
+                    for cached in ptrs {
+                        unsafe { let _ = __boring_hip_ffi::hipFree(cached); }
+                    }
+                }
+                pool.total_bytes = 0;
+            }
+            unsafe { __boring_hip_check(__boring_hip_ffi::hipMalloc(&mut ptr, bucket))?; }
+        }
+        Ok((ptr, bucket))
+    }
+
+    fn recycle_raw(&self, ptr: *mut c_void, bucket: usize) {
+        const MAX_POOL_BYTES: usize = 512 * 1024 * 1024;
+        const MAX_BUCKET_LEN: usize = 64;
+        if let Ok(mut pool) = self.pool.lock() {
+            if pool.total_bytes + bucket <= MAX_POOL_BYTES {
+                let vec = pool.buckets.entry(bucket).or_default();
+                if vec.len() < MAX_BUCKET_LEN {
+                    vec.push(ptr);
+                    pool.total_bytes += bucket;
+                    return;
+                }
+            }
+        }
+        unsafe { let _ = __boring_hip_ffi::hipFree(ptr); }
+    }
+
     fn synchronize(&self) -> Result<(), HipError> {
         unsafe { __boring_hip_check(__boring_hip_ffi::hipStreamSynchronize(self.raw)) }
     }
@@ -448,22 +553,24 @@ impl HipStream {
 
     fn alloc_zeros<T>(self: &Arc<Self>, len: usize) -> Result<DeviceBuffer<T>, HipError> {
         let byte_len = len * std::mem::size_of::<T>();
-        let mut ptr: *mut c_void = std::ptr::null_mut();
-        unsafe {
-            __boring_hip_check(__boring_hip_ffi::hipMalloc(&mut ptr, byte_len.max(1)))?;
-            __boring_hip_check(__boring_hip_ffi::hipMemsetD8Async(ptr, 0, byte_len, self.raw))?;
+        let (ptr, alloc_bytes) = self.alloc_raw(byte_len)?;
+        if byte_len > 0 {
+            unsafe {
+                __boring_hip_check(__boring_hip_ffi::hipMemsetD8Async(ptr, 0, byte_len, self.raw))?;
+            }
         }
-        Ok(DeviceBuffer { ptr, len, stream: Arc::clone(self), _marker: PhantomData })
+        Ok(DeviceBuffer { ptr, len, alloc_bytes, stream: Arc::clone(self), _marker: PhantomData })
     }
 
     fn clone_htod<T: Copy>(self: &Arc<Self>, src: &[T]) -> Result<DeviceBuffer<T>, HipError> {
         let byte_len = src.len() * std::mem::size_of::<T>();
-        let mut ptr: *mut c_void = std::ptr::null_mut();
-        unsafe {
-            __boring_hip_check(__boring_hip_ffi::hipMalloc(&mut ptr, byte_len.max(1)))?;
-            __boring_hip_check(__boring_hip_ffi::hipMemcpyHtoDAsync(ptr, src.as_ptr() as *const c_void, byte_len, self.raw))?;
+        let (ptr, alloc_bytes) = self.alloc_raw(byte_len)?;
+        if byte_len > 0 {
+            unsafe {
+                __boring_hip_check(__boring_hip_ffi::hipMemcpyHtoDAsync(ptr, src.as_ptr() as *const c_void, byte_len, self.raw))?;
+            }
         }
-        Ok(DeviceBuffer { ptr, len: src.len(), stream: Arc::clone(self), _marker: PhantomData })
+        Ok(DeviceBuffer { ptr, len: src.len(), alloc_bytes, stream: Arc::clone(self), _marker: PhantomData })
     }
 
     fn clone_dtoh<T: Copy + Default>(&self, buf: &DeviceBuffer<T>) -> Result<Vec<T>, HipError> {
@@ -530,9 +637,10 @@ struct HipFunction { raw: __boring_hip_ffi::hipFunction_t }
 unsafe impl Send for HipFunction {}
 unsafe impl Sync for HipFunction {}
 
-struct DeviceBuffer<T> {
+pub struct DeviceBuffer<T> {
     ptr: *mut c_void,
     len: usize,
+    alloc_bytes: usize,
     stream: Arc<HipStream>,
     _marker: PhantomData<T>,
 }
@@ -548,21 +656,22 @@ impl<T> DeviceBuffer<T> {
     #[allow(dead_code)]
     fn try_clone(&self) -> Result<DeviceBuffer<T>, HipError> {
         let byte_len = self.len * std::mem::size_of::<T>();
-        let mut ptr: *mut c_void = std::ptr::null_mut();
-        unsafe {
-            __boring_hip_check(__boring_hip_ffi::hipMalloc(&mut ptr, byte_len.max(1)))?;
-            let copied = DeviceBuffer { ptr, len: self.len, stream: Arc::clone(&self.stream), _marker: PhantomData };
-            __boring_hip_check(__boring_hip_ffi::hipMemcpyDtoDAsync(copied.ptr, self.ptr, byte_len, self.stream.raw))?;
-            self.stream.synchronize()?;
-            Ok(copied)
+        let (ptr, alloc_bytes) = self.stream.alloc_raw(byte_len)?;
+        let copied = DeviceBuffer { ptr, len: self.len, alloc_bytes, stream: Arc::clone(&self.stream), _marker: PhantomData };
+        if byte_len > 0 {
+            unsafe {
+                __boring_hip_check(__boring_hip_ffi::hipMemcpyDtoDAsync(copied.ptr, self.ptr, byte_len, self.stream.raw))?;
+            }
         }
+        self.stream.synchronize()?;
+        Ok(copied)
     }
 }
 
 impl<T> Drop for DeviceBuffer<T> {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
-            unsafe { let _ = __boring_hip_ffi::hipFree(self.ptr); }
+            self.stream.recycle_raw(self.ptr, self.alloc_bytes);
         }
     }
 }
@@ -573,14 +682,14 @@ impl<T> Drop for DeviceBuffer<T> {
 impl<T> Clone for DeviceBuffer<T> {
     fn clone(&self) -> Self {
         let byte_len = self.len * std::mem::size_of::<T>();
-        let mut ptr: *mut c_void = std::ptr::null_mut();
-        unsafe {
-            let code = __boring_hip_ffi::hipMalloc(&mut ptr, byte_len.max(1));
-            assert_eq!(code, 0, "hip: device buffer clone (hipMalloc) failed: {}", HipError::from_code(code));
-            let code = __boring_hip_ffi::hipMemcpyDtoDAsync(ptr, self.ptr, byte_len, self.stream.raw);
-            assert_eq!(code, 0, "hip: device buffer clone (hipMemcpyDtoD) failed: {}", HipError::from_code(code));
+        let (ptr, alloc_bytes) = self.stream.alloc_raw(byte_len).expect("hip: device buffer clone (alloc) failed");
+        if byte_len > 0 {
+            unsafe {
+                let code = __boring_hip_ffi::hipMemcpyDtoDAsync(ptr, self.ptr, byte_len, self.stream.raw);
+                assert_eq!(code, 0, "hip: device buffer clone (hipMemcpyDtoD) failed: {}", HipError::from_code(code));
+            }
         }
-        DeviceBuffer { ptr, len: self.len, stream: Arc::clone(&self.stream), _marker: PhantomData }
+        DeviceBuffer { ptr, len: self.len, alloc_bytes, stream: Arc::clone(&self.stream), _marker: PhantomData }
     }
 }
 
@@ -703,7 +812,7 @@ impl HostEmitter {
             self.line("let base = __boring_hip_arch_base(&arch);");
             self.line("if !__boring_rocblas_tensile_available(base) {");
             self.indent += 1;
-            self.line("return Err(format!(\"[tensor.matmul] algorithm = \\\"rocblas\\\" is set, but no rocBLAS Tensile kernel library was found for this GPU's architecture ({arch}); rocBLAS aborts the whole process (not a catchable error) rather than failing cleanly on unsupported hardware, so this is checked before it gets the chance. Remove that option from boring.toml to use the portable kernels instead, which run on every architecture.\").into());");
+            self.line("return Err(format!(\"[tensor.matmul] algorithm = \\\"rocblas\\\" is set, but no matching rocBLAS/hipBLASLt kernel library was found for this GPU's architecture ({arch}); rocBLAS aborts the whole process (not a catchable error) on an unmatched architecture, and silently falls back to the scalar kernel on every call when hipBLASLt is the mismatch instead, so this is checked upfront either way. Remove that option from boring.toml to use the portable kernels instead, which run on every architecture.\").into());");
             self.indent -= 1;
             self.line("}");
             self.indent -= 1;
@@ -2844,6 +2953,7 @@ impl HostEmitter {
             f.return_ty.as_ref(), resident_elem.as_deref(), resident_tuple.as_ref(),
             elem_rust_type, rust_type,
         );
+        let ret_is_unit = plain_ret == "()";
         let ret = if f.throws {
             format!("Result<{}, Box<dyn std::error::Error + Send + Sync>>", plain_ret)
         } else {
@@ -2879,41 +2989,7 @@ impl HostEmitter {
                 }
             }
         }
-        let len = f.body.len();
-        for (i, stmt) in f.body.iter().enumerate() {
-            if i + 1 == len {
-                if f.throws {
-                    if let Stmt::Expr(e) = stmt {
-                        let wrapped = if let Some(tuple) = self.try_resident_tuple_expr(e) {
-                            tuple
-                        } else if self.in_resident_return {
-                            match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
-                                .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
-                                let s = self.expr(e);
-                                format!("BoringKernelArg::Host({})", s)
-                            })
-                        } else {
-                            self.expr(e)
-                        };
-                        self.line(&format!("Ok({})", wrapped));
-                        continue;
-                    }
-                } else if self.in_resident_return {
-                    if let Stmt::Expr(e) = stmt {
-                        let wrapped = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
-                            .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
-                            let s = self.expr(e);
-                            format!("BoringKernelArg::Host({})", s)
-                        });
-                        self.line(&wrapped);
-                        continue;
-                    }
-                }
-                self.emit_stmt_last(stmt);
-            } else {
-                self.emit_stmt(stmt);
-            }
-        }
+        self.emit_fn_tail_block(&f.body, ret_is_unit);
         self.self_type = outer_self_type;
         self.tenv.restore_locals(outer_tenv_locals);
         self.in_throws = outer_in_throws;
@@ -3247,6 +3323,77 @@ impl HostEmitter {
             ))
         } else {
             Some(format!("{var_name} = {var_name}.__boring_launch({block}, {grid}, {after_arg}, {priority_arg})?.inner"))
+        }
+    }
+
+    fn emit_fn_tail_block(&mut self, stmts: &[Stmt], ret_is_unit: bool) {
+        let len = stmts.iter().rposition(|s| !matches!(s, Stmt::Comment(_))).map_or(0, |i| i + 1);
+        if len == 0 {
+            if self.in_throws && ret_is_unit {
+                self.line("Ok(())");
+            }
+            return;
+        }
+        for (idx, s) in stmts.iter().enumerate().take(len) {
+            if idx + 1 == len {
+                self.emit_fn_tail_stmt(s, ret_is_unit);
+            } else {
+                self.emit_stmt(s);
+            }
+        }
+    }
+
+    fn emit_fn_tail_stmt(&mut self, stmt: &Stmt, ret_is_unit: bool) {
+        if self.in_throws {
+            if let Stmt::Expr(e) = stmt {
+                let wrapped = if let Some(tuple) = self.try_resident_tuple_expr(e) {
+                    tuple
+                } else if self.in_resident_return {
+                    match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
+                        .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
+                        let s = self.expr(e);
+                        format!("BoringKernelArg::Host({})", s)
+                    })
+                } else {
+                    self.expr(e)
+                };
+                self.line(&format!("Ok({})", wrapped));
+                return;
+            }
+        } else if self.in_resident_return {
+            if let Stmt::Expr(e) = stmt {
+                let wrapped = match &e.kind { ExprKind::Var(name) if self.resident_locals.contains(name.as_str()) => Some(format!("{}.clone()", name)), _ => None }
+                    .or_else(|| self.try_resident_field_expr(e)).unwrap_or_else(|| {
+                    let s = self.expr(e);
+                    format!("BoringKernelArg::Host({})", s)
+                });
+                self.line(&wrapped);
+                return;
+            }
+        }
+        if let Stmt::If(i) = stmt {
+            if let Some(else_body) = &i.else_body {
+                for (idx, (cond, body)) in i.branches.iter().enumerate() {
+                    let c = self.expr(cond);
+                    if idx == 0 { self.line(&format!("if {} {{", c)); }
+                    else        { self.line(&format!("}} else if {} {{", c)); }
+                    self.indent += 1;
+                    self.emit_fn_tail_block(body, ret_is_unit);
+                    self.indent -= 1;
+                }
+                self.line("} else {");
+                self.indent += 1;
+                self.emit_fn_tail_block(else_body, ret_is_unit);
+                self.indent -= 1;
+                self.line("}");
+                return;
+            }
+        }
+        self.emit_stmt_last(stmt);
+        if self.in_throws && ret_is_unit
+            && !matches!(stmt, Stmt::Expr(_) | Stmt::Return(_) | Stmt::Throw(_) | Stmt::Match(_))
+        {
+            self.line("Ok(())");
         }
     }
 
