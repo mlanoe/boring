@@ -434,7 +434,7 @@ impl Interpreter {
         const FAST_MUTATING_ARRAY_METHODS: &[&str] =
             &["push", "append", "extend", "insert", "remove", "sort", "reverse", "move", "removeIndices"];
         if !FAST_MUTATING_ARRAY_METHODS.contains(&method)
-            || !matches!(env.borrow().get(name), Some(Value::Array(_) | Value::ByteArray(_)))
+            || !matches!(env.borrow().get(name), Some(Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_)))
         {
             return None;
         }
@@ -1814,6 +1814,68 @@ impl Interpreter {
                     };
                     return Ok(Value::ByteArray(slice.into()));
                 }
+                Value::IntArray(arr) => {
+                    let len = arr.len() as i64;
+                    let resolve = |v: i64| -> usize {
+                        let i = if v < 0 { (len + v).max(0) } else { v.min(len) };
+                        i as usize
+                    };
+                    let lo = match start.as_deref() {
+                        Some(e) => {
+                            let Value::Int(v) = self.eval_expr(e, Rc::clone(&env))? else {
+                                return Err(err("slice start must be an integer", line));
+                            };
+                            resolve(v)
+                        }
+                        None => 0,
+                    };
+                    let hi = match end.as_deref() {
+                        Some(e) => {
+                            let Value::Int(v) = self.eval_expr(e, Rc::clone(&env))? else {
+                                return Err(err("slice end must be an integer", line));
+                            };
+                            if *inclusive { (resolve(v) + 1).min(arr.len()) } else { resolve(v) }
+                        }
+                        None => arr.len(),
+                    };
+                    let slice = if lo >= arr.len() || lo >= hi {
+                        vec![]
+                    } else {
+                        arr[lo..hi.min(arr.len())].to_vec()
+                    };
+                    return Ok(Value::IntArray(slice.into()));
+                }
+                Value::FloatArray(arr) => {
+                    let len = arr.len() as i64;
+                    let resolve = |v: i64| -> usize {
+                        let i = if v < 0 { (len + v).max(0) } else { v.min(len) };
+                        i as usize
+                    };
+                    let lo = match start.as_deref() {
+                        Some(e) => {
+                            let Value::Int(v) = self.eval_expr(e, Rc::clone(&env))? else {
+                                return Err(err("slice start must be an integer", line));
+                            };
+                            resolve(v)
+                        }
+                        None => 0,
+                    };
+                    let hi = match end.as_deref() {
+                        Some(e) => {
+                            let Value::Int(v) = self.eval_expr(e, Rc::clone(&env))? else {
+                                return Err(err("slice end must be an integer", line));
+                            };
+                            if *inclusive { (resolve(v) + 1).min(arr.len()) } else { resolve(v) }
+                        }
+                        None => arr.len(),
+                    };
+                    let slice = if lo >= arr.len() || lo >= hi {
+                        vec![]
+                    } else {
+                        arr[lo..hi.min(arr.len())].to_vec()
+                    };
+                    return Ok(Value::FloatArray(slice.into()));
+                }
                 Value::Str(s) => {
                     let chars: Vec<char> = s.chars().collect();
                     let len = chars.len() as i64;
@@ -2375,6 +2437,9 @@ impl Interpreter {
                         let d = match &a {
                             Value::Str(_) => Value::Str(String::new()),
                             Value::Array(_) => Value::Array(Vec::new().into()),
+                            Value::ByteArray(_) => Value::ByteArray(Vec::new().into()),
+                            Value::IntArray(_) => Value::IntArray(Vec::new().into()),
+                            Value::FloatArray(_) => Value::FloatArray(Vec::new().into()),
                             Value::Dict(_) => Value::Dict(vec![]),
                             Value::Set(_) => Value::Set(vec![]),
                             Value::Bool(_) => Value::Bool(false),
@@ -2521,7 +2586,8 @@ impl Interpreter {
                 let col = self.eval_expr(iter, Rc::clone(&env))?;
                 let elems: Vec<Value> = match col {
                     Value::Array(v) => Rc::try_unwrap(v).unwrap_or_else(|rc| (*rc).clone()),
-                    _ => return Err(Signal::Error(RuntimeError { message: "array comprehension source must be an array".into(), line: expr.line, col: 0, len: 0, file: None })),
+                    other => Value::as_value_vec(&other)
+                        .ok_or_else(|| Signal::Error(RuntimeError { message: "array comprehension source must be an array".into(), line: expr.line, col: 0, len: 0, file: None }))?,
                 };
                 let mut vals = Vec::with_capacity(elems.len());
                 for item in elems {
@@ -3274,6 +3340,36 @@ impl Interpreter {
                 let mut new_vec = Rc::try_unwrap(a).unwrap_or_else(|rc| (*rc).clone());
                 new_vec.extend(b.iter());
                 Ok(Value::ByteArray(new_vec.into()))
+            }
+            (Value::IntArray(a), Value::IntArray(b)) => {
+                let mut new_vec = Rc::try_unwrap(a).unwrap_or_else(|rc| (*rc).clone());
+                new_vec.extend(b.iter());
+                Ok(Value::IntArray(new_vec.into()))
+            }
+            (Value::FloatArray(a), Value::FloatArray(b)) => {
+                let mut new_vec = Rc::try_unwrap(a).unwrap_or_else(|rc| (*rc).clone());
+                new_vec.extend(b.iter());
+                Ok(Value::FloatArray(new_vec.into()))
+            }
+            // Mixed packed/plain concatenation — a literal RHS (`args + [x]`) never goes
+            // through `coerce_to_type`, so it stays a plain `Value::Array` even when `args`
+            // is a packed `IntArray`/`FloatArray`; inflate whichever side is packed rather
+            // than erroring on what is, element-type-wise, a perfectly ordinary `[T] + [T]`.
+            (a @ (Value::Array(_) | Value::IntArray(_) | Value::FloatArray(_)),
+             b @ (Value::Array(_) | Value::IntArray(_) | Value::FloatArray(_))) => {
+                fn as_array_rc(v: Value) -> Rc<Vec<Value>> {
+                    match v {
+                        Value::Array(a) => a,
+                        Value::IntArray(i) => match Value::inflate_int_array(&i) { Value::Array(a) => a, _ => unreachable!() },
+                        Value::FloatArray(f) => match Value::inflate_float_array(&f) { Value::Array(a) => a, _ => unreachable!() },
+                        _ => unreachable!(),
+                    }
+                }
+                let av = as_array_rc(a);
+                let bv = as_array_rc(b);
+                let mut new_vec = Rc::try_unwrap(av).unwrap_or_else(|rc| (*rc).clone());
+                new_vec.extend(bv.iter().cloned());
+                Ok(Value::Array(new_vec.into()))
             }
             (a, b) => {
                 if let Some(result) = eval_numeric_mixed(&a, &b, &BinOp::Add, line, rcol, rlen) {

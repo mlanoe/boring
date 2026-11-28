@@ -1053,6 +1053,12 @@ fn default_value_for_type(ty: &Type) -> Value {
         Type::Array(elem) | Type::ArrayN(elem, _) | Type::LabeledArray(elem, _) if Interpreter::type_is_uint8(elem) => {
             Value::ByteArray(Rc::new(Vec::new()))
         }
+        Type::Array(elem) | Type::ArrayN(elem, _) | Type::LabeledArray(elem, _) if Interpreter::type_is_int(elem) => {
+            Value::IntArray(Rc::new(Vec::new()))
+        }
+        Type::Array(elem) | Type::ArrayN(elem, _) | Type::LabeledArray(elem, _) if Interpreter::type_is_float64(elem) => {
+            Value::FloatArray(Rc::new(Vec::new()))
+        }
         Type::Array(_) | Type::ArrayN(_, _) | Type::ArrayNExpr(_, _) | Type::LabeledArray(_, _) => Value::Array(Rc::new(Vec::new())),
         Type::Dict(_, _) => Value::Dict(Vec::new()),
         Type::Set(_) => Value::Set(Vec::new()),

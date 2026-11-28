@@ -2216,8 +2216,11 @@ def [float] scaled(int n, [float] inp, [float] out) throws:
 "#;
 
 fn floats(interp: &Interpreter, name: &str) -> Vec<f64> {
-    let Value::Array(arr) = get_var(interp, name) else { panic!("{name}: expected array") };
-    arr.iter().map(|v| if let Value::Float64(f) = v { *f } else { panic!("{v:?}") }).collect()
+    match get_var(interp, name) {
+        Value::Array(arr) => arr.iter().map(|v| if let Value::Float64(f) = v { *f } else { panic!("{v:?}") }).collect(),
+        Value::FloatArray(arr) => arr.to_vec(),
+        other => panic!("{name}: expected array, got {other:?}"),
+    }
 }
 
 #[test]

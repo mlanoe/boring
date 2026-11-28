@@ -468,6 +468,12 @@ pub(crate) fn to_thread_value(v: &Value) -> Option<ThreadValue> {
         Value::ByteArray(bytes)   => {
             Some(ThreadValue::Array(bytes.iter().map(|&b| ThreadValue::Uint8(b)).collect()))
         }
+        Value::IntArray(ints)     => {
+            Some(ThreadValue::Array(ints.iter().map(|&n| ThreadValue::Int(n)).collect()))
+        }
+        Value::FloatArray(floats) => {
+            Some(ThreadValue::Array(floats.iter().map(|&f| ThreadValue::Float64(f)).collect()))
+        }
         Value::Object(inner)      => {
             let inner = inner.borrow();
             let fields: Option<Vec<_>> = inner.fields.iter()
@@ -1488,6 +1494,14 @@ impl Interpreter {
         if self.kernel_thread_flat != 0 { return Ok(Value::Void); }
         let array = |index: usize| match &values[index] {
             Value::Array(values) => Ok(values.clone()),
+            // A packed `[float]` tensor operand (`Value::FloatArray`, see its doc
+            // comment) must inflate here rather than error: this is the central
+            // "correctness reference" tensor math path, and large float arrays
+            // are exactly what gets packed.
+            Value::FloatArray(floats) => match Value::inflate_float_array(floats) {
+                Value::Array(v) => Ok(v),
+                _ => unreachable!(),
+            },
             other => Err(err(format!("tensor operand must be an array, got {}", other.type_name()), line)),
         };
         let a = array(0)?;
@@ -1561,6 +1575,10 @@ impl Interpreter {
             let values = self.eval_args(args, Rc::clone(&env))?;
             let array = |index: usize| match &values[index] {
                 Value::Array(values) => Ok(values.clone()),
+                Value::FloatArray(floats) => match Value::inflate_float_array(floats) {
+                    Value::Array(v) => Ok(v),
+                    _ => unreachable!(),
+                },
                 other => Err(err(format!("tensor operand must be an array, got {}", other.type_name()), line)),
             };
             let labeled_int = |label: &str, require_positive: bool| -> Result<Option<usize>, Signal> {
@@ -1767,6 +1785,10 @@ impl Interpreter {
         let values = self.eval_args(args, Rc::clone(&env))?;
         let array = |index: usize| match &values[index] {
             Value::Array(values) => Ok(values.clone()),
+            Value::FloatArray(floats) => match Value::inflate_float_array(floats) {
+                Value::Array(v) => Ok(v),
+                _ => unreachable!(),
+            },
             other => Err(err(format!("tensor operand must be an array, got {}", other.type_name()), line)),
         };
         let a = array(0)?;
@@ -1929,7 +1951,7 @@ impl Interpreter {
             }
         } else {
             let max_len = fields.iter()
-                .filter_map(|(_, v)| if let Value::Array(a) = v { Some(a.len()) } else { None })
+                .filter_map(|(_, v)| Value::array_like_len(v))
                 .max()
                 .unwrap_or(0);
             let inferred_x = if max_len > 0 { max_len.div_ceil(block_x * block_y * block_z) } else { 1 };
@@ -1999,7 +2021,7 @@ impl Interpreter {
         };
 
         let max_len = fields.iter()
-            .filter_map(|(_, v)| if let Value::Array(a) = v { Some(a.len()) } else { None })
+            .filter_map(|(_, v)| Value::array_like_len(v))
             .max()
             .unwrap_or(0);
 

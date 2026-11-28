@@ -128,6 +128,30 @@ impl Interpreter {
             let inflated = Value::inflate_byte_array(bytes);
             return self.call_method(inflated, method, args, line, out_self);
         }
+        // `IntArray`/`FloatArray` method dispatch — same packed-hot-path/inflate-
+        // and-redispatch design as `ByteArray` just above (see its doc comment).
+        if let Value::IntArray(ints) = &obj {
+            if let Some(result) = self.call_intarray_method(Rc::clone(ints), method, &args, line)? {
+                const MUTATING: &[&str] = &["push", "removeAt"];
+                if MUTATING.contains(&method) {
+                    out_self.replace(result.clone());
+                }
+                return Ok(result);
+            }
+            let inflated = Value::inflate_int_array(ints);
+            return self.call_method(inflated, method, args, line, out_self);
+        }
+        if let Value::FloatArray(floats) = &obj {
+            if let Some(result) = self.call_floatarray_method(Rc::clone(floats), method, &args, line)? {
+                const MUTATING: &[&str] = &["push", "removeAt"];
+                if MUTATING.contains(&method) {
+                    out_self.replace(result.clone());
+                }
+                return Ok(result);
+            }
+            let inflated = Value::inflate_float_array(floats);
+            return self.call_method(inflated, method, args, line, out_self);
+        }
         // Screen built-in method dispatch.
         if let Value::Screen { width: _width, height: _height, frame, resized, keys, pixels, title: _title, .. } = &obj {
             match method {
@@ -140,6 +164,7 @@ impl Interpreter {
                             Value::Int(n)  => *n as u32,
                             _ => 0u32,
                         }).collect::<Vec<u32>>(),
+                        Some(Value::IntArray(v)) => v.iter().map(|&n| n as u32).collect::<Vec<u32>>(),
                         _ => vec![],
                     };
                     *pixels.borrow_mut() = buf;
@@ -1730,7 +1755,7 @@ impl Interpreter {
                 _ => true, // Unknown named type — don't reject
             },
             Type::Optional(_) => true, // Accept any value for optional params
-            Type::Array(_)    => matches!(val, Value::Array(_)),
+            Type::Array(_)    => matches!(val, Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_)),
             Type::Dict(_, _)  => matches!(val, Value::Dict(_)),
             Type::Set(_)      => matches!(val, Value::Set(_)),
             _ => true,
@@ -2077,7 +2102,10 @@ impl Interpreter {
                     let r = self.call_value(closure.clone(), vec![item], line, false)?;
                     match r {
                         Value::Array(inner) => result.extend(Value::rc_vec_into_owned(inner)),
-                        other => result.push(other),
+                        other => match Value::as_value_vec(&other) {
+                            Some(inner) => result.extend(inner),
+                            None => result.push(other),
+                        },
                     }
                 }
                 Ok(Some(Value::Array(result.into())))
@@ -2087,16 +2115,16 @@ impl Interpreter {
                 for item in Value::rc_vec_into_owned(arr) {
                     match item {
                         Value::Array(inner) => result.extend(Value::rc_vec_into_owned(inner)),
-                        other => result.push(other),
+                        other => match Value::as_value_vec(&other) {
+                            Some(inner) => result.extend(inner),
+                            None => result.push(other),
+                        },
                     }
                 }
                 Ok(Some(Value::Array(result.into())))
             }
             "zip" => {
-                let other = match args.into_iter().next() {
-                    Some(Value::Array(a)) => Value::rc_vec_into_owned(a),
-                    _ => vec![],
-                };
+                let other = args.into_iter().next().and_then(|v| Value::as_value_vec(&v)).unwrap_or_default();
                 let result: Vec<Value> = Value::rc_vec_into_owned(arr).into_iter().zip(other)
                     .map(|(a, b)| Value::Tuple(vec![a, b]))
                     .collect();
@@ -2169,9 +2197,13 @@ impl Interpreter {
             // `removeIndices(indices)`: unique, strictly ascending indices into the
             // pre-mutation array, removed atomically.
             "removeIndices" => {
-                let idxs = match args.into_iter().next() {
+                let idxs: Rc<Vec<Value>> = match args.into_iter().next() {
                     Some(Value::Array(a)) => a,
-                    _ => return Err(err("removeIndices: expected an array of indices".to_string(), line)),
+                    Some(other) => match Value::as_value_vec(&other) {
+                        Some(v) => Rc::new(v),
+                        None => return Err(err("removeIndices: expected an array of indices".to_string(), line)),
+                    },
+                    None => return Err(err("removeIndices: expected an array of indices".to_string(), line)),
                 };
                 let len = arr.len() as i64;
                 let mut prev = -1i64;
@@ -2195,10 +2227,7 @@ impl Interpreter {
                 Ok(Some(Value::Array(kept.into())))
             }
             "append" => {
-                let other = match args.into_iter().next() {
-                    Some(Value::Array(a)) => Value::rc_vec_into_owned(a),
-                    _ => vec![],
-                };
+                let other = args.into_iter().next().and_then(|v| Value::as_value_vec(&v)).unwrap_or_default();
                 let mut new_arr = Value::rc_vec_into_owned(arr);
                 new_arr.extend(other);
                 Ok(Some(Value::Array(new_arr.into())))
@@ -2207,11 +2236,8 @@ impl Interpreter {
             // a set, or a range (not just an array like `append`).
             "extend" => {
                 let other: Vec<Value> = match args.into_iter().next() {
-                    Some(Value::Array(a)) => Value::rc_vec_into_owned(a),
-                    Some(Value::ByteArray(b)) => match Value::inflate_byte_array(&b) {
-                        Value::Array(a) => Value::rc_vec_into_owned(a),
-                        _ => vec![],
-                    },
+                    Some(v @ (Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_))) =>
+                        Value::as_value_vec(&v).unwrap_or_default(),
                     Some(Value::Set(items)) => items,
                     Some(Value::Range { start, end, inclusive }) => {
                         let end = if inclusive { end.saturating_add(1) } else { end };
@@ -2488,6 +2514,136 @@ impl Interpreter {
         }
     }
 
+    /// `IntArray`-native fast paths — `call_bytearray_method`'s counterpart for
+    /// `[int]`. See its doc comment for the inflate-and-redispatch fallback.
+    pub(crate) fn call_intarray_method(&mut self, ints: Rc<Vec<i64>>, method: &str, args: &[Value], line: usize) -> Result<Option<Value>, Signal> {
+        match method {
+            "len" | "length" | "count" if args.is_empty() => Ok(Some(Value::Int(ints.len() as i64))),
+            "isEmpty" => Ok(Some(Value::Bool(ints.is_empty()))),
+            "first" => Ok(Some(ints.first().map(|&n| Value::Int(n)).unwrap_or(Value::Nil))),
+            "last" => Ok(Some(ints.last().map(|&n| Value::Int(n)).unwrap_or(Value::Nil))),
+            "contains" => match args.first() {
+                Some(Value::Int(n)) => Ok(Some(Value::Bool(ints.contains(n)))),
+                _ => Ok(None),
+            },
+            "push" => match args.first() {
+                Some(Value::Int(n)) => {
+                    let mut new_arr = Value::rc_ints_into_owned(ints);
+                    new_arr.push(*n);
+                    Ok(Some(Value::IntArray(Rc::new(new_arr))))
+                }
+                _ => Ok(None),
+            },
+            "slice" => {
+                let len = ints.len();
+                let resolve = |v: i64| -> usize {
+                    if v < 0 { (len as i64 + v).max(0) as usize } else { (v as usize).min(len) }
+                };
+                let start = self.expect_int(args.first().cloned().unwrap_or(Value::Int(0)), line)?;
+                let start = resolve(start);
+                let end = match args.get(1).cloned() {
+                    Some(v) => resolve(self.expect_int(v, line)?),
+                    None => len,
+                };
+                Ok(Some(Value::IntArray(Rc::new(ints[start..end.max(start)].to_vec()))))
+            }
+            "firstIndex" => {
+                if ints.is_empty() { Ok(Some(Value::Nil)) } else { Ok(Some(Value::Index(IndexValue::Array(0)))) }
+            }
+            "nextIndex" => match args.first().cloned().unwrap_or(Value::Nil) {
+                Value::Index(IndexValue::Array(pos)) => {
+                    let next = pos + 1;
+                    if next < ints.len() { Ok(Some(Value::Index(IndexValue::Array(next)))) } else { Ok(Some(Value::Nil)) }
+                }
+                _ => Err(err("nextIndex: expected an ArrayIndex value", line)),
+            },
+            "getAt" => match args.first().cloned().unwrap_or(Value::Nil) {
+                Value::Index(IndexValue::Array(pos)) => {
+                    ints.get(pos).map(|&n| Some(Value::Int(n)))
+                        .ok_or_else(|| err(format!("getAt: index {} out of bounds (len {})", pos, ints.len()), line))
+                }
+                _ => Err(err("getAt: expected an ArrayIndex value", line)),
+            },
+            "removeAt" => match args.first().cloned().unwrap_or(Value::Nil) {
+                Value::Index(IndexValue::Array(pos)) => {
+                    if pos >= ints.len() {
+                        return Err(err(format!("removeAt: index {} out of bounds (len {})", pos, ints.len()), line));
+                    }
+                    let mut new_arr = Value::rc_ints_into_owned(ints);
+                    new_arr.remove(pos);
+                    Ok(Some(Value::IntArray(Rc::new(new_arr))))
+                }
+                _ => Err(err("removeAt: expected an ArrayIndex value", line)),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// `FloatArray`-native fast paths — `call_bytearray_method`'s counterpart for
+    /// `[float]`. See its doc comment for the inflate-and-redispatch fallback.
+    pub(crate) fn call_floatarray_method(&mut self, floats: Rc<Vec<f64>>, method: &str, args: &[Value], line: usize) -> Result<Option<Value>, Signal> {
+        match method {
+            "len" | "length" | "count" if args.is_empty() => Ok(Some(Value::Int(floats.len() as i64))),
+            "isEmpty" => Ok(Some(Value::Bool(floats.is_empty()))),
+            "first" => Ok(Some(floats.first().map(|&f| Value::Float64(f)).unwrap_or(Value::Nil))),
+            "last" => Ok(Some(floats.last().map(|&f| Value::Float64(f)).unwrap_or(Value::Nil))),
+            "contains" => match args.first() {
+                Some(Value::Float64(f)) => Ok(Some(Value::Bool(floats.contains(f)))),
+                _ => Ok(None),
+            },
+            "push" => match args.first() {
+                Some(Value::Float64(f)) => {
+                    let mut new_arr = Value::rc_floats_into_owned(floats);
+                    new_arr.push(*f);
+                    Ok(Some(Value::FloatArray(Rc::new(new_arr))))
+                }
+                _ => Ok(None),
+            },
+            "slice" => {
+                let len = floats.len();
+                let resolve = |v: i64| -> usize {
+                    if v < 0 { (len as i64 + v).max(0) as usize } else { (v as usize).min(len) }
+                };
+                let start = self.expect_int(args.first().cloned().unwrap_or(Value::Int(0)), line)?;
+                let start = resolve(start);
+                let end = match args.get(1).cloned() {
+                    Some(v) => resolve(self.expect_int(v, line)?),
+                    None => len,
+                };
+                Ok(Some(Value::FloatArray(Rc::new(floats[start..end.max(start)].to_vec()))))
+            }
+            "firstIndex" => {
+                if floats.is_empty() { Ok(Some(Value::Nil)) } else { Ok(Some(Value::Index(IndexValue::Array(0)))) }
+            }
+            "nextIndex" => match args.first().cloned().unwrap_or(Value::Nil) {
+                Value::Index(IndexValue::Array(pos)) => {
+                    let next = pos + 1;
+                    if next < floats.len() { Ok(Some(Value::Index(IndexValue::Array(next)))) } else { Ok(Some(Value::Nil)) }
+                }
+                _ => Err(err("nextIndex: expected an ArrayIndex value", line)),
+            },
+            "getAt" => match args.first().cloned().unwrap_or(Value::Nil) {
+                Value::Index(IndexValue::Array(pos)) => {
+                    floats.get(pos).map(|&f| Some(Value::Float64(f)))
+                        .ok_or_else(|| err(format!("getAt: index {} out of bounds (len {})", pos, floats.len()), line))
+                }
+                _ => Err(err("getAt: expected an ArrayIndex value", line)),
+            },
+            "removeAt" => match args.first().cloned().unwrap_or(Value::Nil) {
+                Value::Index(IndexValue::Array(pos)) => {
+                    if pos >= floats.len() {
+                        return Err(err(format!("removeAt: index {} out of bounds (len {})", pos, floats.len()), line));
+                    }
+                    let mut new_arr = Value::rc_floats_into_owned(floats);
+                    new_arr.remove(pos);
+                    Ok(Some(Value::FloatArray(Rc::new(new_arr))))
+                }
+                _ => Err(err("removeAt: expected an ArrayIndex value", line)),
+            },
+            _ => Ok(None),
+        }
+    }
+
     pub(crate) fn call_dict_method(&mut self, obj: &Value, method: &str, args: &[Value], line: usize) -> Result<Option<Value>, Signal> {
         let pairs = match obj {
             Value::Dict(p) => p.clone(),
@@ -2610,8 +2766,8 @@ impl Interpreter {
             "union" => {
                 let other = match args.into_iter().next() {
                     Some(Value::Set(s)) => s,
-                    Some(Value::Array(a)) => Value::rc_vec_into_owned(a),
-                    _ => vec![],
+                    Some(other) => Value::as_value_vec(&other).unwrap_or_default(),
+                    None => vec![],
                 };
                 let mut new_set = set;
                 for v in other {
@@ -2622,8 +2778,8 @@ impl Interpreter {
             "intersection" => {
                 let other = match args.into_iter().next() {
                     Some(Value::Set(s)) => s,
-                    Some(Value::Array(a)) => Value::rc_vec_into_owned(a),
-                    _ => vec![],
+                    Some(other) => Value::as_value_vec(&other).unwrap_or_default(),
+                    None => vec![],
                 };
                 let new_set: Vec<Value> = set.into_iter().filter(|v| other.iter().any(|o| Value::key_eq(o, v))).collect();
                 Ok(Some(Value::Set(new_set)))
@@ -2631,8 +2787,8 @@ impl Interpreter {
             "difference" => {
                 let other = match args.into_iter().next() {
                     Some(Value::Set(s)) => s,
-                    Some(Value::Array(a)) => Value::rc_vec_into_owned(a),
-                    _ => vec![],
+                    Some(other) => Value::as_value_vec(&other).unwrap_or_default(),
+                    None => vec![],
                 };
                 let new_set: Vec<Value> = set.into_iter().filter(|v| !other.iter().any(|o| Value::key_eq(o, v))).collect();
                 Ok(Some(Value::Set(new_set)))
@@ -2640,8 +2796,8 @@ impl Interpreter {
             "isSubset" => {
                 let other = match args.into_iter().next() {
                     Some(Value::Set(s)) => s,
-                    Some(Value::Array(a)) => Value::rc_vec_into_owned(a),
-                    _ => vec![],
+                    Some(other) => Value::as_value_vec(&other).unwrap_or_default(),
+                    None => vec![],
                 };
                 Ok(Some(Value::Bool(set.iter().all(|v| other.iter().any(|o| Value::key_eq(o, v))))))
             }
@@ -2879,6 +3035,12 @@ impl Interpreter {
             Value::ByteArray(ref arr) if field == "length" || field == "count" || field == "len" => {
                 Ok(Value::Int(arr.len() as i64))
             }
+            Value::IntArray(ref arr) if field == "length" || field == "count" || field == "len" => {
+                Ok(Value::Int(arr.len() as i64))
+            }
+            Value::FloatArray(ref arr) if field == "length" || field == "count" || field == "len" => {
+                Ok(Value::Int(arr.len() as i64))
+            }
             Value::Set(ref elems) if field == "length" || field == "count" || field == "len" => {
                 Ok(Value::Int(elems.len() as i64))
             }
@@ -2931,6 +3093,36 @@ impl Interpreter {
                     }
                 };
                 arr.get(pos).map(|&b| Value::Uint8(b))
+                    .ok_or_else(|| err_span(format!("array index {} out of bounds (len {})", pos, arr.len()), line, col, len))
+            }
+            Value::IntArray(arr) => {
+                let pos: usize = match idx {
+                    Value::Index(IndexValue::Array(p)) => p,
+                    other => {
+                        let i = self.expect_int(other, line)?;
+                        let i = if i < 0 { arr.len() as i64 + i } else { i };
+                        if i < 0 || i as usize >= arr.len() {
+                            return Err(err_span(format!("array index {} out of bounds (len {})", i, arr.len()), line, col, len));
+                        }
+                        i as usize
+                    }
+                };
+                arr.get(pos).map(|&n| Value::Int(n))
+                    .ok_or_else(|| err_span(format!("array index {} out of bounds (len {})", pos, arr.len()), line, col, len))
+            }
+            Value::FloatArray(arr) => {
+                let pos: usize = match idx {
+                    Value::Index(IndexValue::Array(p)) => p,
+                    other => {
+                        let i = self.expect_int(other, line)?;
+                        let i = if i < 0 { arr.len() as i64 + i } else { i };
+                        if i < 0 || i as usize >= arr.len() {
+                            return Err(err_span(format!("array index {} out of bounds (len {})", i, arr.len()), line, col, len));
+                        }
+                        i as usize
+                    }
+                };
+                arr.get(pos).map(|&f| Value::Float64(f))
                     .ok_or_else(|| err_span(format!("array index {} out of bounds (len {})", pos, arr.len()), line, col, len))
             }
             Value::Dict(pairs) => {
@@ -3014,6 +3206,12 @@ impl Interpreter {
         // `Rc<Vec<u8>>`, not `Rc<Vec<Value>>`.
         if matches!(env.borrow().get(name), Some(Value::ByteArray(_))) {
             return self.try_fast_bytearray_index_assign(name, idx_expr, val, env, line);
+        }
+        if matches!(env.borrow().get(name), Some(Value::IntArray(_))) {
+            return self.try_fast_intarray_index_assign(name, idx_expr, val, env, line);
+        }
+        if matches!(env.borrow().get(name), Some(Value::FloatArray(_))) {
+            return self.try_fast_floatarray_index_assign(name, idx_expr, val, env, line);
         }
         if !matches!(env.borrow().get(name), Some(Value::Array(_))) {
             return None;
@@ -3118,6 +3316,166 @@ impl Interpreter {
             }
             // Non-byte value: degrade to a plain Array before writing it in.
             let mut arr = match Value::inflate_byte_array(&arr_rc) {
+                Value::Array(a) => Value::rc_vec_into_owned(a),
+                _ => unreachable!(),
+            };
+            let pos_result: Result<usize, Signal> = match idx {
+                Value::Index(IndexValue::Array(p)) => Ok(p),
+                other => {
+                    let i = self.expect_int(other, line)?;
+                    let i = if i < 0 { arr.len() as i64 + i } else { i };
+                    if i < 0 || i as usize >= arr.len() {
+                        Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line))
+                    } else {
+                        Ok(i as usize)
+                    }
+                }
+            };
+            match pos_result {
+                Ok(pos) => {
+                    if pos < arr.len() { arr[pos] = val; }
+                    env.borrow_mut().force_set(name, Value::Array(arr.into()));
+                    Ok(())
+                }
+                Err(e) => {
+                    env.borrow_mut().force_set(name, Value::Array(arr.into()));
+                    Err(e)
+                }
+            }
+        })())
+    }
+
+    /// `IntArray` counterpart of `try_fast_bytearray_index_assign`. A non-`Int`
+    /// value degrades the variable to a plain `Array`, same fallback.
+    fn try_fast_intarray_index_assign(
+        &mut self,
+        name: &str,
+        idx_expr: &Expr,
+        val: Value,
+        env: &EnvRef,
+        line: usize,
+    ) -> Option<Result<(), Signal>> {
+        if self.sync_fields.contains_key(name) {
+            return None;
+        }
+        Some((|| {
+            let idx = self.eval_expr(idx_expr, Rc::clone(env))?;
+            let taken = env.borrow_mut().take(name).unwrap_or(Value::Nil);
+            let arr_rc = match taken {
+                Value::IntArray(rc) => rc,
+                other => {
+                    env.borrow_mut().force_set(name, other);
+                    return Err(err(format!("'{}' is no longer an array", name), line));
+                }
+            };
+            if let Value::Int(n) = val {
+                let mut arr = Value::rc_ints_into_owned(arr_rc);
+                let pos_result: Result<usize, Signal> = match idx {
+                    Value::Index(IndexValue::Array(p)) => Ok(p),
+                    other => {
+                        let i = self.expect_int(other, line)?;
+                        let i = if i < 0 { arr.len() as i64 + i } else { i };
+                        if i < 0 || i as usize >= arr.len() {
+                            Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line))
+                        } else {
+                            Ok(i as usize)
+                        }
+                    }
+                };
+                return match pos_result {
+                    Ok(pos) => {
+                        if pos < arr.len() { arr[pos] = n; }
+                        env.borrow_mut().force_set(name, Value::IntArray(arr.into()));
+                        Ok(())
+                    }
+                    Err(e) => {
+                        env.borrow_mut().force_set(name, Value::IntArray(arr.into()));
+                        Err(e)
+                    }
+                };
+            }
+            // Non-int value: degrade to a plain Array before writing it in.
+            let mut arr = match Value::inflate_int_array(&arr_rc) {
+                Value::Array(a) => Value::rc_vec_into_owned(a),
+                _ => unreachable!(),
+            };
+            let pos_result: Result<usize, Signal> = match idx {
+                Value::Index(IndexValue::Array(p)) => Ok(p),
+                other => {
+                    let i = self.expect_int(other, line)?;
+                    let i = if i < 0 { arr.len() as i64 + i } else { i };
+                    if i < 0 || i as usize >= arr.len() {
+                        Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line))
+                    } else {
+                        Ok(i as usize)
+                    }
+                }
+            };
+            match pos_result {
+                Ok(pos) => {
+                    if pos < arr.len() { arr[pos] = val; }
+                    env.borrow_mut().force_set(name, Value::Array(arr.into()));
+                    Ok(())
+                }
+                Err(e) => {
+                    env.borrow_mut().force_set(name, Value::Array(arr.into()));
+                    Err(e)
+                }
+            }
+        })())
+    }
+
+    /// `FloatArray` counterpart of `try_fast_bytearray_index_assign`. A non-`Float64`
+    /// value degrades the variable to a plain `Array`, same fallback.
+    fn try_fast_floatarray_index_assign(
+        &mut self,
+        name: &str,
+        idx_expr: &Expr,
+        val: Value,
+        env: &EnvRef,
+        line: usize,
+    ) -> Option<Result<(), Signal>> {
+        if self.sync_fields.contains_key(name) {
+            return None;
+        }
+        Some((|| {
+            let idx = self.eval_expr(idx_expr, Rc::clone(env))?;
+            let taken = env.borrow_mut().take(name).unwrap_or(Value::Nil);
+            let arr_rc = match taken {
+                Value::FloatArray(rc) => rc,
+                other => {
+                    env.borrow_mut().force_set(name, other);
+                    return Err(err(format!("'{}' is no longer an array", name), line));
+                }
+            };
+            if let Value::Float64(f) = val {
+                let mut arr = Value::rc_floats_into_owned(arr_rc);
+                let pos_result: Result<usize, Signal> = match idx {
+                    Value::Index(IndexValue::Array(p)) => Ok(p),
+                    other => {
+                        let i = self.expect_int(other, line)?;
+                        let i = if i < 0 { arr.len() as i64 + i } else { i };
+                        if i < 0 || i as usize >= arr.len() {
+                            Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line))
+                        } else {
+                            Ok(i as usize)
+                        }
+                    }
+                };
+                return match pos_result {
+                    Ok(pos) => {
+                        if pos < arr.len() { arr[pos] = f; }
+                        env.borrow_mut().force_set(name, Value::FloatArray(arr.into()));
+                        Ok(())
+                    }
+                    Err(e) => {
+                        env.borrow_mut().force_set(name, Value::FloatArray(arr.into()));
+                        Err(e)
+                    }
+                };
+            }
+            // Non-float value: degrade to a plain Array before writing it in.
+            let mut arr = match Value::inflate_float_array(&arr_rc) {
                 Value::Array(a) => Value::rc_vec_into_owned(a),
                 _ => unreachable!(),
             };
@@ -3580,6 +3938,80 @@ impl Interpreter {
                         } else {
                             // Non-byte value: degrade to a plain Array (mirrors `push`'s fallback).
                             let mut arr = match Value::inflate_byte_array(&arr_rc) {
+                                Value::Array(a) => Value::rc_vec_into_owned(a),
+                                _ => unreachable!(),
+                            };
+                            let pos: usize = match idx {
+                                Value::Index(IndexValue::Array(p)) => p,
+                                other => {
+                                    let i = self.expect_int(other, line)?;
+                                    let i = if i < 0 { arr.len() as i64 + i } else { i };
+                                    if i < 0 || i as usize >= arr.len() {
+                                        return Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line));
+                                    }
+                                    i as usize
+                                }
+                            };
+                            if pos < arr.len() { arr[pos] = val; }
+                            self.assign_content(obj_expr, Value::Array(arr.into()), env, line)?;
+                        }
+                    }
+                    Value::IntArray(arr_rc) => {
+                        if let Value::Int(n) = val {
+                            let mut arr = Value::rc_ints_into_owned(arr_rc);
+                            let pos: usize = match idx {
+                                Value::Index(IndexValue::Array(p)) => p,
+                                other => {
+                                    let i = self.expect_int(other, line)?;
+                                    let i = if i < 0 { arr.len() as i64 + i } else { i };
+                                    if i < 0 || i as usize >= arr.len() {
+                                        return Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line));
+                                    }
+                                    i as usize
+                                }
+                            };
+                            if pos < arr.len() { arr[pos] = n; }
+                            self.assign_content(obj_expr, Value::IntArray(arr.into()), env, line)?;
+                        } else {
+                            // Non-int value: degrade to a plain Array (mirrors `push`'s fallback).
+                            let mut arr = match Value::inflate_int_array(&arr_rc) {
+                                Value::Array(a) => Value::rc_vec_into_owned(a),
+                                _ => unreachable!(),
+                            };
+                            let pos: usize = match idx {
+                                Value::Index(IndexValue::Array(p)) => p,
+                                other => {
+                                    let i = self.expect_int(other, line)?;
+                                    let i = if i < 0 { arr.len() as i64 + i } else { i };
+                                    if i < 0 || i as usize >= arr.len() {
+                                        return Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line));
+                                    }
+                                    i as usize
+                                }
+                            };
+                            if pos < arr.len() { arr[pos] = val; }
+                            self.assign_content(obj_expr, Value::Array(arr.into()), env, line)?;
+                        }
+                    }
+                    Value::FloatArray(arr_rc) => {
+                        if let Value::Float64(f) = val {
+                            let mut arr = Value::rc_floats_into_owned(arr_rc);
+                            let pos: usize = match idx {
+                                Value::Index(IndexValue::Array(p)) => p,
+                                other => {
+                                    let i = self.expect_int(other, line)?;
+                                    let i = if i < 0 { arr.len() as i64 + i } else { i };
+                                    if i < 0 || i as usize >= arr.len() {
+                                        return Err(err(format!("array index {} out of bounds (len {})", i, arr.len()), line));
+                                    }
+                                    i as usize
+                                }
+                            };
+                            if pos < arr.len() { arr[pos] = f; }
+                            self.assign_content(obj_expr, Value::FloatArray(arr.into()), env, line)?;
+                        } else {
+                            // Non-float value: degrade to a plain Array (mirrors `push`'s fallback).
+                            let mut arr = match Value::inflate_float_array(&arr_rc) {
                                 Value::Array(a) => Value::rc_vec_into_owned(a),
                                 _ => unreachable!(),
                             };
@@ -4122,9 +4554,12 @@ impl Interpreter {
                 }
             }
             Pattern::Tuple(sub_pats) => {
+                let owned;
                 let elems: &[Value] = match value {
                     Value::Tuple(v) => v,
                     Value::Array(v) => v,
+                    Value::IntArray(v) => { owned = v.iter().map(|&n| Value::Int(n)).collect::<Vec<_>>(); &owned }
+                    Value::FloatArray(v) => { owned = v.iter().map(|&f| Value::Float64(f)).collect::<Vec<_>>(); &owned }
                     _ => return false,
                 };
                 if sub_pats.len() != elems.len() { return false; }
@@ -4293,6 +4728,9 @@ impl Interpreter {
                 let elem_ty = elems.first().map(Self::type_of_value).unwrap_or(Type::Nil);
                 Type::Array(Box::new(elem_ty))
             }
+            Value::ByteArray(_) => Type::Array(Box::new(Type::Uint8)),
+            Value::IntArray(_) => Type::Array(Box::new(Type::Int)),
+            Value::FloatArray(_) => Type::Array(Box::new(Type::Float64)),
             Value::Tuple(elems) => Type::Tuple(elems.iter().map(Self::type_of_value).collect()),
             Value::Dict(pairs) => {
                 let k = pairs.first().map(|(k, _)| Self::type_of_value(k)).unwrap_or(Type::Nil);

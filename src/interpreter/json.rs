@@ -564,6 +564,10 @@ impl Interpreter {
 
             Value::Array(a) => Json::Array(a.iter().map(|x| self.value_to_json(x, env)).collect()),
             Value::ByteArray(a) => Json::Array(a.iter().map(|&b| Json::from(b)).collect()),
+            Value::IntArray(a) => Json::Array(a.iter().map(|&n| Json::from(n)).collect()),
+            Value::FloatArray(a) => Json::Array(a.iter().map(|&f| {
+                serde_json::Number::from_f64(f).map(Json::Number).unwrap_or(Json::Null)
+            }).collect()),
             Value::Tuple(t) => Json::Array(t.iter().map(|x| self.value_to_json(x, env)).collect()),
             Value::Set(s) => Json::Array(s.iter().map(|x| self.value_to_json(x, env)).collect()),
 

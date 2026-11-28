@@ -168,6 +168,9 @@ impl Interpreter {
                     Value::Tuple(ref v) => v.clone(),
                     // Allow destructuring an Array as if it were a tuple
                     Value::Array(ref v) => v.as_ref().clone(),
+                    Value::ByteArray(ref v) => v.iter().map(|&b| Value::Uint8(b)).collect(),
+                    Value::IntArray(ref v) => v.iter().map(|&n| Value::Int(n)).collect(),
+                    Value::FloatArray(ref v) => v.iter().map(|&f| Value::Float64(f)).collect(),
                     other => {
                         return Err(err(
                             format!("cannot destructure '{}' as a tuple", other.type_name()),
@@ -290,7 +293,7 @@ impl Interpreter {
                         }
                         // Evaluate the receiver once — never again.
                         let obj_val = self.eval_expr(obj_expr, Rc::clone(&env))?;
-                        let is_collection = matches!(&obj_val, Value::Array(_) | Value::ByteArray(_) | Value::Dict(_) | Value::Set(_));
+                        let is_collection = matches!(&obj_val, Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_) | Value::Dict(_) | Value::Set(_));
                         let is_coll_mutating = MUTATING_COLL_ONLY.contains(&method.as_str())
                             && matches!(&obj_val, Value::Dict(_) | Value::Set(_));
 
@@ -322,10 +325,10 @@ impl Interpreter {
                             //      call_method sets out_self to the shortened collection
                             // (`drain` is case (b) although its result is an array: the removed
                             // elements, not the receiver.)
-                            if method != "drain" && matches!(result, Value::Array(_) | Value::ByteArray(_) | Value::Dict(_) | Value::Set(_)) {
+                            if method != "drain" && matches!(result, Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_) | Value::Dict(_) | Value::Set(_)) {
                                 self.assign_content(obj_expr, result, Rc::clone(&env), line)?;
                             } else if let Some(new_coll) = out_self {
-                                if matches!(new_coll, Value::Array(_) | Value::ByteArray(_) | Value::Dict(_) | Value::Set(_)) {
+                                if matches!(new_coll, Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_) | Value::Dict(_) | Value::Set(_)) {
                                     self.assign_content(obj_expr, new_coll, Rc::clone(&env), line)?;
                                 }
                             }
@@ -931,6 +934,8 @@ impl Interpreter {
         match val {
             Value::Array(elems) => Ok(Value::rc_vec_into_owned(elems)),
             Value::ByteArray(bytes) => Ok(bytes.iter().map(|&b| Value::Uint8(b)).collect()),
+            Value::IntArray(ints) => Ok(ints.iter().map(|&n| Value::Int(n)).collect()),
+            Value::FloatArray(floats) => Ok(floats.iter().map(|&f| Value::Float64(f)).collect()),
             Value::Set(elems) => Ok(elems),
             Value::Tuple(elems) => Ok(elems),
             Value::Dict(pairs) => Ok(pairs.into_iter().map(|(k, v)| Value::Tuple(vec![k, v])).collect()),
@@ -1165,6 +1170,28 @@ impl Interpreter {
         }
     }
 
+    /// `type_is_uint8`'s counterpart for `int` — used to decide when an
+    /// `[int]`-shaped type should pack/accept a `Value::IntArray`.
+    pub(crate) fn type_is_int(ty: &Type) -> bool {
+        match ty {
+            Type::Qualified(inner, _) | Type::Mut(inner) => Self::type_is_int(inner),
+            Type::Int => true,
+            _ => false,
+        }
+    }
+
+    /// `type_is_uint8`'s counterpart for `float`/`float64` — used to decide when
+    /// a `[float]`-shaped type should pack/accept a `Value::FloatArray`. Not
+    /// `float32`/`float16` — those stay a plain `Array` (see `Value::FloatArray`'s
+    /// doc comment).
+    pub(crate) fn type_is_float64(ty: &Type) -> bool {
+        match ty {
+            Type::Qualified(inner, _) | Type::Mut(inner) => Self::type_is_float64(inner),
+            Type::Float64 => true,
+            _ => false,
+        }
+    }
+
     /// Coerce a value to match a resolved type annotation when necessary.
     /// Currently handles Int → Uint coercion when the annotation is Uint (or Uint'copy).
     ///
@@ -1255,6 +1282,56 @@ impl Interpreter {
                 | (Type::ArrayN(elem_ty, _), Value::ByteArray(_))
                 | (Type::LabeledArray(elem_ty, _), Value::ByteArray(_))
                 if matches!(strip_wrapper(elem_ty), Type::Uint8) =>
+            {
+                return val;
+            }
+            // `[int]`/`[float]`-typed array — pack into `IntArray`/`FloatArray` instead
+            // of one `Value::Int`/`Value::Float64` per element, the same rationale as
+            // the `[uint8]` arm above (see `Value::IntArray`/`Value::FloatArray`'s doc
+            // comments — the documented follow-up to the `[uint8]` fix). Falls back to
+            // the general Array arm below if any element fails to coerce.
+            (Type::Array(elem_ty), Value::Array(elems))
+                | (Type::ArrayN(elem_ty, _), Value::Array(elems))
+                | (Type::LabeledArray(elem_ty, _), Value::Array(elems))
+                if Self::type_is_int(elem_ty) =>
+            {
+                let coerced: Vec<Value> = elems.iter().cloned().map(|e| Self::coerce_to_type(e, elem_ty)).collect();
+                if coerced.iter().all(|v| matches!(v, Value::Int(_))) {
+                    let ints: Vec<i64> = coerced.into_iter().map(|v| match v {
+                        Value::Int(n) => n,
+                        _ => unreachable!(),
+                    }).collect();
+                    return Value::IntArray(std::rc::Rc::new(ints));
+                }
+                return Value::Array(std::rc::Rc::new(coerced));
+            }
+            (Type::Array(elem_ty), Value::Array(elems))
+                | (Type::ArrayN(elem_ty, _), Value::Array(elems))
+                | (Type::LabeledArray(elem_ty, _), Value::Array(elems))
+                if Self::type_is_float64(elem_ty) =>
+            {
+                let coerced: Vec<Value> = elems.iter().cloned().map(|e| Self::coerce_to_type(e, elem_ty)).collect();
+                if coerced.iter().all(|v| matches!(v, Value::Float64(_))) {
+                    let floats: Vec<f64> = coerced.into_iter().map(|v| match v {
+                        Value::Float64(f) => f,
+                        _ => unreachable!(),
+                    }).collect();
+                    return Value::FloatArray(std::rc::Rc::new(floats));
+                }
+                return Value::Array(std::rc::Rc::new(coerced));
+            }
+            // Already packed — nothing to do.
+            (Type::Array(elem_ty), Value::IntArray(_))
+                | (Type::ArrayN(elem_ty, _), Value::IntArray(_))
+                | (Type::LabeledArray(elem_ty, _), Value::IntArray(_))
+                if Self::type_is_int(elem_ty) =>
+            {
+                return val;
+            }
+            (Type::Array(elem_ty), Value::FloatArray(_))
+                | (Type::ArrayN(elem_ty, _), Value::FloatArray(_))
+                | (Type::LabeledArray(elem_ty, _), Value::FloatArray(_))
+                if Self::type_is_float64(elem_ty) =>
             {
                 return val;
             }
@@ -1755,11 +1832,16 @@ impl Interpreter {
                 // A `ByteArray` only ever holds `Uint8`s, so it matches `[uint8]`
                 // (and only `[uint8]`) unconditionally — no need to re-check elements.
                 Value::ByteArray(_) => Self::type_is_uint8(elem_ty),
+                // Likewise, an `IntArray`/`FloatArray` only ever holds `Int`/`Float64`s.
+                Value::IntArray(_) => Self::type_is_int(elem_ty),
+                Value::FloatArray(_) => Self::type_is_float64(elem_ty),
                 _ => false,
             },
             Type::ArrayN(elem_ty, n) => match val {
                 Value::Array(elems) => elems.len() == *n && elems.iter().all(|e| self.value_matches_type(e, elem_ty)),
                 Value::ByteArray(bytes) => bytes.len() == *n && Self::type_is_uint8(elem_ty),
+                Value::IntArray(ints) => ints.len() == *n && Self::type_is_int(elem_ty),
+                Value::FloatArray(floats) => floats.len() == *n && Self::type_is_float64(elem_ty),
                 _ => false,
             },
             // Runtime values carry no shape/label metadata (flat Value::Array, same as
@@ -1773,6 +1855,14 @@ impl Interpreter {
                 },
                 Value::ByteArray(bytes) => Self::type_is_uint8(elem_ty) && match ty.labeled_array_len() {
                     Some(n) => bytes.len() as i64 == n,
+                    None => true,
+                },
+                Value::IntArray(ints) => Self::type_is_int(elem_ty) && match ty.labeled_array_len() {
+                    Some(n) => ints.len() as i64 == n,
+                    None => true,
+                },
+                Value::FloatArray(floats) => Self::type_is_float64(elem_ty) && match ty.labeled_array_len() {
+                    Some(n) => floats.len() as i64 == n,
                     None => true,
                 },
                 _ => false,
@@ -1884,7 +1974,7 @@ impl Interpreter {
                 "string" => matches!(val, Value::Str(_)),
                 _ => self.value_matches_type(val, ty),
             },
-            Type::Array(_) => matches!(val, Value::Array(_) | Value::ByteArray(_)),
+            Type::Array(_) => matches!(val, Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_)),
             Type::Dict(_, _) => matches!(val, Value::Dict(_)),
             Type::Set(_)   => matches!(val, Value::Set(_)),
             _ => self.value_matches_type(val, ty),
@@ -2457,7 +2547,7 @@ impl Interpreter {
     /// Returns true if this runtime value is a heap type that's unsafe to share across tasks
     /// without an explicit qualifier ('rc, 'static, 'copy).
     pub(crate) fn is_unqualified_heap_type(val: &Value) -> bool {
-        matches!(val, Value::Array(_) | Value::ByteArray(_) | Value::Dict(_) | Value::Set(_) | Value::Object(_))
+        matches!(val, Value::Array(_) | Value::ByteArray(_) | Value::IntArray(_) | Value::FloatArray(_) | Value::Dict(_) | Value::Set(_) | Value::Object(_))
     }
 
     /// Check that a task body does not capture unqualified heap types from the enclosing scope.

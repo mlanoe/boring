@@ -345,6 +345,22 @@ pub enum Value {
     /// variant fall back to `Value::inflate_byte_array` + the normal `Array`
     /// path, so it's always safe to treat one as an `Array` when convenient.
     ByteArray(Rc<Vec<u8>>),
+    /// Packed backing store for an `[int]` array — one real `i64` per element
+    /// instead of one full `Value` (352 bytes on a 64-bit target). Same
+    /// rationale and copy-on-write semantics as `Value::ByteArray` (see its
+    /// doc comment) — extended here to `[int]`/`[float]`, the documented
+    /// follow-up noted in `Value::ByteArray`'s own introduction, since large
+    /// numeric arrays (token ids, tensor indices) hit the same per-`Value`
+    /// overhead. Produced by `coerce_to_type` for an `[int]`-typed
+    /// `let`/`var`/comprehension/struct-field/function-parameter. Methods not
+    /// explicitly handled on this variant fall back to `Value::inflate_int_array`
+    /// + the normal `Array` path.
+    IntArray(Rc<Vec<i64>>),
+    /// `[float]`/`[float64]` counterpart of `IntArray` — packed `Rc<Vec<f64>>`,
+    /// one real `f64` per element. Not used for `[float32]`/`[float16]` (those
+    /// stay a plain `Array` of `Value::Float32`/`Value::Float16` — narrower,
+    /// lower-value cases left for a future follow-up).
+    FloatArray(Rc<Vec<f64>>),
     Tuple(Vec<Value>),
     Dict(Vec<(Value, Value)>),
     Set(Vec<Value>),
@@ -480,6 +496,20 @@ impl PartialEq for Value {
             (Value::ByteArray(a), Value::Array(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| matches!(y, Value::Uint8(n) if n == x))
             }
+            (Value::IntArray(a), Value::IntArray(b)) => a == b,
+            (Value::Array(a), Value::IntArray(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| matches!(x, Value::Int(n) if n == y))
+            }
+            (Value::IntArray(a), Value::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| matches!(y, Value::Int(n) if n == x))
+            }
+            (Value::FloatArray(a), Value::FloatArray(b)) => a == b,
+            (Value::Array(a), Value::FloatArray(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| matches!(x, Value::Float64(n) if n == y))
+            }
+            (Value::FloatArray(a), Value::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| matches!(y, Value::Float64(n) if n == x))
+            }
             (Value::Tuple(a), Value::Tuple(b)) => a == b,
             (Value::Future(a), Value::Future(b)) => a == b,
             (Value::Dict(a), Value::Dict(b)) => {
@@ -560,6 +590,8 @@ impl fmt::Debug for Value {
             Value::Str(s) => write!(f, "Str({:?})", s),
             Value::Array(v) => write!(f, "Array({:?})", v),
             Value::ByteArray(v) => write!(f, "ByteArray(len={})", v.len()),
+            Value::IntArray(v) => write!(f, "IntArray(len={})", v.len()),
+            Value::FloatArray(v) => write!(f, "FloatArray(len={})", v.len()),
             Value::Tuple(v) => write!(f, "Tuple({:?})", v),
             Value::Dict(_v) => write!(f, "Dict(...)"),
             Value::Set(v) => write!(f, "Set({:?})", v),
@@ -606,6 +638,61 @@ impl Value {
         Value::Array(Rc::new(bytes.iter().map(|&b| Value::Uint8(b)).collect()))
     }
 
+    /// Same copy-on-write unwrap as `rc_vec_into_owned`, for `IntArray`'s packed
+    /// `Rc<Vec<i64>>` backing store.
+    pub(crate) fn rc_ints_into_owned(rc: Rc<Vec<i64>>) -> Vec<i64> {
+        Rc::try_unwrap(rc).unwrap_or_else(|rc| (*rc).clone())
+    }
+
+    /// Same copy-on-write unwrap as `rc_vec_into_owned`, for `FloatArray`'s packed
+    /// `Rc<Vec<f64>>` backing store.
+    pub(crate) fn rc_floats_into_owned(rc: Rc<Vec<f64>>) -> Vec<f64> {
+        Rc::try_unwrap(rc).unwrap_or_else(|rc| (*rc).clone())
+    }
+
+    /// Expand a packed `IntArray` into an ordinary `Array` of `Value::Int`
+    /// elements — see `Value::ByteArray`'s doc comment for the rationale
+    /// (same fallback, mirrored for `[int]`).
+    pub(crate) fn inflate_int_array(ints: &Rc<Vec<i64>>) -> Value {
+        Value::Array(Rc::new(ints.iter().map(|&n| Value::Int(n)).collect()))
+    }
+
+    /// Expand a packed `FloatArray` into an ordinary `Array` of `Value::Float64`
+    /// elements — mirrors `inflate_byte_array`/`inflate_int_array` for `[float]`.
+    pub(crate) fn inflate_float_array(floats: &Rc<Vec<f64>>) -> Value {
+        Value::Array(Rc::new(floats.iter().map(|&f| Value::Float64(f)).collect()))
+    }
+
+    /// Flatten any array-shaped value (`Array`, or a packed `ByteArray`/`IntArray`/
+    /// `FloatArray`) into a plain `Vec<Value>` — for call sites that accept "any
+    /// array-like value" as an argument (`zip`, `extend`, `Set.union`, …) and
+    /// would otherwise only recognize a plain `Array`, silently misbehaving on a
+    /// packed one. Returns `None` for a non-array value.
+    pub(crate) fn as_value_vec(v: &Value) -> Option<Vec<Value>> {
+        match v {
+            Value::Array(a) => Some((**a).clone()),
+            Value::ByteArray(b) => Some(b.iter().map(|&x| Value::Uint8(x)).collect()),
+            Value::IntArray(a) => Some(a.iter().map(|&x| Value::Int(x)).collect()),
+            Value::FloatArray(a) => Some(a.iter().map(|&x| Value::Float64(x)).collect()),
+            _ => None,
+        }
+    }
+
+    /// Length of any array-shaped value (`Array` or a packed `ByteArray`/
+    /// `IntArray`/`FloatArray`), for sites that only need a count (e.g. GPU
+    /// kernel grid/block auto-inference from a field's element count) — see
+    /// `as_value_vec`'s doc comment for why a strict `Value::Array`-only match
+    /// is a regression risk once an `[int]`/`[float]` field can be packed.
+    pub(crate) fn array_like_len(v: &Value) -> Option<usize> {
+        match v {
+            Value::Array(a) => Some(a.len()),
+            Value::ByteArray(a) => Some(a.len()),
+            Value::IntArray(a) => Some(a.len()),
+            Value::FloatArray(a) => Some(a.len()),
+            _ => None,
+        }
+    }
+
     pub fn type_name(&self) -> String {
         match self {
             Value::Uninitialized => "Uninitialized".into(),
@@ -638,6 +725,8 @@ impl Value {
             Value::Str(_) => "String".into(),
             Value::Array(_) => "Array".into(),
             Value::ByteArray(_) => "Array".into(),
+            Value::IntArray(_) => "Array".into(),
+            Value::FloatArray(_) => "Array".into(),
             Value::Tuple(_) => "Tuple".into(),
             Value::Dict(_) => "Dict".into(),
             Value::Set(_) => "Set".into(),
@@ -688,6 +777,17 @@ pub(crate) fn debug_repr(v: &Value) -> String {
         }
         Value::ByteArray(bytes) => {
             let inner: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        Value::IntArray(ints) => {
+            let inner: Vec<String> = ints.iter().map(|n| n.to_string()).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        // Rust's derived Debug keeps the trailing `.0` on a whole-number float —
+        // same rule `debug_repr`'s own Float64 arm above applies, mirrored here
+        // since a packed `FloatArray` never reaches that per-element arm.
+        Value::FloatArray(floats) => {
+            let inner: Vec<String> = floats.iter().map(|f| format!("{:?}", f)).collect();
             format!("[{}]", inner.join(", "))
         }
         Value::Tuple(elems) => {
@@ -795,6 +895,22 @@ impl fmt::Display for Value {
                 for (i, b) in bytes.iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }
                     write!(f, "{}", b)?;
+                }
+                write!(f, "]")
+            }
+            Value::IntArray(ints) => {
+                write!(f, "[")?;
+                for (i, n) in ints.iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    write!(f, "{}", n)?;
+                }
+                write!(f, "]")
+            }
+            Value::FloatArray(floats) => {
+                write!(f, "[")?;
+                for (i, n) in floats.iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    write!(f, "{}", n)?;
                 }
                 write!(f, "]")
             }
@@ -1575,6 +1691,9 @@ fn register_io_and_diagnostics_builtins(e: &mut Env) {
             match &args[0] {
                 Value::Str(s) => Ok(Value::Int(s.chars().count() as i64)),
                 Value::Array(a) => Ok(Value::Int(a.len() as i64)),
+                Value::ByteArray(a) => Ok(Value::Int(a.len() as i64)),
+                Value::IntArray(a) => Ok(Value::Int(a.len() as i64)),
+                Value::FloatArray(a) => Ok(Value::Int(a.len() as i64)),
                 Value::Dict(d) => Ok(Value::Int(d.len() as i64)),
                 Value::Set(s) => Ok(Value::Int(s.len() as i64)),
                 Value::Tuple(t) => Ok(Value::Int(t.len() as i64)),
@@ -1900,6 +2019,10 @@ fn register_string_and_math_builtins(e: &mut Env) {
                         (Value::Float32(x), Value::Float32(y)) => x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
                         _ => eval_expr::numeric_order(a, b).unwrap_or(std::cmp::Ordering::Equal),
                     }).cloned().unwrap_or(Value::Nil)),
+                    Value::IntArray(arr) => Ok(arr.iter().min().copied().map(Value::Int).unwrap_or(Value::Nil)),
+                    Value::FloatArray(arr) => Ok(arr.iter().cloned()
+                        .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(Value::Float64).unwrap_or(Value::Nil)),
                     _ => Err(Signal::Error(RuntimeError { message: "min: expected array or two values".into(), line, col: 0, len: 0, file: None })),
                 }
             } else {
@@ -1938,6 +2061,10 @@ fn register_string_and_math_builtins(e: &mut Env) {
                         (Value::Float32(x), Value::Float32(y)) => x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
                         _ => eval_expr::numeric_order(a, b).unwrap_or(std::cmp::Ordering::Equal),
                     }).cloned().unwrap_or(Value::Nil)),
+                    Value::IntArray(arr) => Ok(arr.iter().max().copied().map(Value::Int).unwrap_or(Value::Nil)),
+                    Value::FloatArray(arr) => Ok(arr.iter().cloned()
+                        .max_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                        .map(Value::Float64).unwrap_or(Value::Nil)),
                     _ => Err(Signal::Error(RuntimeError { message: "max: expected array or two values".into(), line, col: 0, len: 0, file: None })),
                 }
             } else {
@@ -2277,6 +2404,14 @@ fn register_string_and_math_builtins(e: &mut Env) {
                 else if is_float32 { Ok(Value::Float32(float32_sum)) }
                 else if is_float { Ok(Value::Float64(float_sum)) }
                 else { Ok(Value::Int(int_sum)) }
+            }
+            Some(Value::IntArray(arr)) => {
+                let sum: i64 = arr.iter().sum();
+                Ok(Value::Int(sum))
+            }
+            Some(Value::FloatArray(arr)) => {
+                let sum: f64 = arr.iter().sum();
+                Ok(Value::Float64(sum))
             }
             _ => Err(err("sum: expected array", line)),
         },

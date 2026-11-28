@@ -2421,7 +2421,9 @@ let _result = ids
         .unwrap()
         .join()
         .unwrap();
-    assert_eq!(result, format!("{:?}", Value::Array(vec![Value::Int(7)].into())));
+    // `var [int] ids = []` now packs into `Value::IntArray` (see its doc comment
+    // in interpreter/mod.rs) instead of one `Value::Int` per element.
+    assert_eq!(result, format!("{:?}", Value::IntArray(vec![7].into())));
 }
 
 #[test]
@@ -2486,9 +2488,11 @@ let _result = all_ids
         .unwrap()
         .join()
         .unwrap();
+    // `var [int] all_ids = []` now packs into `Value::IntArray` — see the
+    // sibling `test_bpe_core_merge_loop`'s comment above.
     assert_eq!(
         result,
-        format!("{:?}", Value::Array(vec![Value::Int(13), Value::Int(24), Value::Int(23)].into()))
+        format!("{:?}", Value::IntArray(vec![13, 24, 23].into()))
     );
 }
 
