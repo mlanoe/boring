@@ -1,0 +1,82 @@
+# Cost/correctness follow-up to match_payload_clone.br: `if let`/`while let` had the
+# exact same "always clone a field-like scrutinee" cost problem as `match` once had for
+# a tag-only pattern (no arm/clause binds a variant's payload) -- AND, for the explicit
+# `self.field`/`other.field` spelling specifically, a worse, pre-existing *correctness*
+# bug: `CondClause::LetPat` (if let's pattern-destructuring arm) and `while let`'s
+# explicit-pattern branch had NO clone protection at all, unlike `match`'s subject
+# handling. The common bare implicit-self-field spelling happened to compile anyway
+# (emit_expr's own generic auto-clone catches it independently), but the explicit
+# spelling moved the field by value straight out of a borrowed `&self`/`&other` --
+# which only "worked" when every captured payload field was `Copy` (an `int`/`float`),
+# and was a real E0507 ("cannot move out of ... behind a shared reference") the moment
+# a pattern captured a non-`Copy` payload field, confirmed via `labelExplicit()` below
+# before the fix (`Shape::Labeled`'s `string` field).
+#
+# `emit_match.rs`'s `CondClause::LetPat` arm and `emit_loop.rs`'s `emit_while_let`
+# explicit-pattern branch now mirror `match`'s own `is_direct_field_access`/
+# `arms_bind_payload` logic: borrow (no clone) when the pattern captures no payload at
+# all (a tag-only test); clone -- always correct, if sometimes avoidable with a
+# reference-binding payload extraction this doesn't attempt -- whenever it does.
+
+enum Shape:
+    Circle(float)
+    Labeled(string, float)
+
+struct Holder:
+    var Shape shape
+
+    # Tag-only `if let` over a bare implicit-self field -- must borrow, never clone.
+    req bool isCircle():
+        if let Circle(_) = shape:
+            true
+        else:
+            false
+
+    # Same, but the explicit `self.field` spelling -- must also borrow, never clone.
+    req bool isCircleExplicit():
+        if let Circle(_) = self.shape:
+            true
+        else:
+            false
+
+    # Captures the payload (`name`) from the bare spelling -- must still clone.
+    req string? labelBare():
+        if let Labeled(name, _) = shape:
+            return name
+        nil
+
+    # Captures the payload from the EXPLICIT spelling -- this is the one that used to
+    # fail to compile at all (E0507) before the fix, since nothing cloned `self.shape`
+    # first and `name: string` (Arc<str>) is not `Copy`.
+    req string? labelExplicit():
+        if let Labeled(name, _) = self.shape:
+            return name
+        nil
+
+    # Tag-only `while let` over a bare field, inside a `def` (mutating) method that
+    # reassigns the very field the loop condition reads -- must also borrow, never
+    # clone, and the field must stay reassignable afterward.
+    def int spinUntilLabeled():
+        var int n = 0
+        while let Circle(_) = shape:
+            n += 1
+            shape = Shape.Labeled("done", 0.0)
+        n
+
+# Tag-only `if let` over an explicit `other.field` (not `self`) -- the other half of
+# `is_direct_field_access`'s direct-field check.
+string tagExternal(Holder h):
+    if let Circle(_) = h.shape:
+        "circle (external)"
+    else:
+        "other (external)"
+
+def main():
+    mut h = Holder(Shape.Circle(2.0))
+    print "isCircle: {h.isCircle()} {h.isCircleExplicit()}"
+    print "labelBare (before): {h.labelBare()}"
+    print "labelExplicit (before): {h.labelExplicit()}"
+    print "external: {tagExternal(h)}"
+    print "spins: {h.spinUntilLabeled()}"
+    print "isCircle (after): {h.isCircle()}"
+    print "labelExplicit (after): {h.labelExplicit()}"

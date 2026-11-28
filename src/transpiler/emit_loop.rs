@@ -269,6 +269,35 @@ impl Transpiler {
         let val = self.emit_expr(&s.value);
         if let Some(pat) = &s.pattern {
             // `while let Some(x) = expr:` — explicit pattern form
+            //
+            // Mirror `if let`'s own `CondClause::LetPat` handling (emit_match.rs) — a
+            // field-like scrutinee (`self.field`/`other.field`, or the bare implicit-self
+            // spelling) must not be moved out of a borrowed `&self`/`&mut self`/`&other` by
+            // value. Borrow (no clone) when the pattern captures no payload at all (a
+            // tag-only test); clone — the safe fallback, needed to avoid a real E0507 the
+            // moment the pattern captures a non-`Copy` payload field — whenever it does.
+            let mut bound = Vec::new();
+            Self::collect_pattern_bindings(pat, &mut bound);
+            let pattern_binds_payload = !bound.is_empty();
+            let is_direct_field_access = match &s.value.kind {
+                ExprKind::Field(obj, _) => matches!(&obj.kind, ExprKind::Var(_)),
+                ExprKind::Var(_) => self.resolve_self_field_type(&s.value).is_some(),
+                _ => false,
+            };
+            let subject_is_field_like = matches!(&s.value.kind, ExprKind::Field(..))
+                || self.resolve_self_field_type(&s.value).is_some();
+            let subject_is_exempt_special_form = val.starts_with('&')
+                || val.starts_with("Arc::")
+                || val.starts_with("Rc::")
+                || val.starts_with("{ let __g");
+            let val = if is_direct_field_access && !pattern_binds_payload && !subject_is_exempt_special_form {
+                let bare = val.strip_suffix(".clone()").unwrap_or(val.as_str());
+                format!("&{}", bare)
+            } else if subject_is_field_like && !val.ends_with(".clone()") && !subject_is_exempt_special_form {
+                format!("{}.clone()", val)
+            } else {
+                val
+            };
             Self::collect_pattern_binds(pat, &mut self.known_local_vars);
             let pat_s = self.emit_pattern(pat);
             self.line(&format!("while let {} = {} {{", pat_s, val));

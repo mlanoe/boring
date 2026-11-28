@@ -34,6 +34,13 @@
 // fixture is registered in tests/transpile.rs/tests/run.rs for the full
 // `boring build` + `cargo run` + interpreter-parity path.
 //
+// Follow-up (not a correctness bug, a cost one): the clone this test's `match
+// status:` case originally required is wasteful for a *data-carrying* enum when no
+// arm binds a variant's payload (a tag-only dispatch) — see
+// tests/match_payload_clone.rs, which covers `emit_match.rs`'s reference-instead-
+// of-clone path for that case and its clone fallback when an arm does bind a
+// payload.
+//
 // Run with:
 //   cargo test --test self_field_loop_match_borrow
 
@@ -83,11 +90,23 @@ fn bare_self_field_for_loop_and_match_stay_borrow_safe() {
     );
 
     // ── Match over a bare enum field ──────────────────────────────────────────
+    // Neither arm captures a variant payload (`Active`/`Inactive` are both
+    // data-less tags), so the match borrows the field instead of cloning the
+    // whole value — cheap here since `Status` has no payload, but the same
+    // no-clone path is what avoids a real deep clone for a data-carrying enum
+    // matched only to dispatch on its tag (see tests/match_payload_clone.rs).
     let describe_body = body_of("fn describe", "fn highest");
     assert!(
-        describe_body.contains("self.status.clone()"),
-        "expected `match status:` over a borrowed enum field to clone the subject \
-         before matching by value — generated function:\n{}",
+        describe_body.contains("match &self.status {"),
+        "expected `match status:` over a borrowed enum field, with no arm \
+         binding a payload, to match by reference (no clone) — generated \
+         function:\n{}",
+        describe_body
+    );
+    assert!(
+        !describe_body.contains(".clone()"),
+        "a tag-only match over a borrowed enum field should never need to \
+         clone it — generated function:\n{}",
         describe_body
     );
 

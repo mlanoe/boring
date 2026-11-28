@@ -488,7 +488,46 @@ impl Transpiler {
                 format!("let Some({}) = {}", pat, expr_s)
             }
             CondClause::LetPat(pat, expr) => {
-                format!("let {} = {}", self.emit_pattern(pat), self.emit_expr(expr))
+                // Mirror `emit_match`'s own subject handling (see its doc comments there):
+                // a field-like scrutinee (`self.field`/`other.field`, or the equivalent bare
+                // implicit-self spelling) must not be moved out of a borrowed `&self`/`&mut
+                // self`/`&other` by value. Previously this arm had NO such protection at
+                // all (unlike `CondClause::Let`'s own elaborate handling just above) — for
+                // the common bare-field spelling, `emit_expr` already auto-clones it
+                // generically (so it merely happened to compile, always paying for the
+                // clone), but for the explicit `self.field`/`other.field` spelling it did
+                // not, which is a real E0507 ("cannot move out of ... behind a shared
+                // reference") the moment the matched pattern captures a non-`Copy` payload
+                // field — confirmed via `if let Labeled(name, r) = self.shape:` over a
+                // `Shape::Labeled(string, float)` variant. As with `match`, borrow instead
+                // of cloning when the pattern captures no payload at all (a tag-only test,
+                // e.g. `if let Active = status:`) — cheap for a field-less enum (already
+                // `Copy`) but a real saving for a data-carrying one; fall back to the clone
+                // whenever the pattern DOES bind something, which is always correct.
+                let expr_s = self.emit_expr(expr);
+                let mut bound = Vec::new();
+                Self::collect_pattern_bindings(pat, &mut bound);
+                let pattern_binds_payload = !bound.is_empty();
+                let is_direct_field_access = match &expr.kind {
+                    ExprKind::Field(obj, _) => matches!(&obj.kind, ExprKind::Var(_)),
+                    ExprKind::Var(_) => self.resolve_self_field_type(expr).is_some(),
+                    _ => false,
+                };
+                let subject_is_field_like = matches!(&expr.kind, ExprKind::Field(..))
+                    || self.resolve_self_field_type(expr).is_some();
+                let subject_is_exempt_special_form = expr_s.starts_with('&')
+                    || expr_s.starts_with("Arc::")
+                    || expr_s.starts_with("Rc::")
+                    || expr_s.starts_with("{ let __g");
+                let expr_s = if is_direct_field_access && !pattern_binds_payload && !subject_is_exempt_special_form {
+                    let bare = expr_s.strip_suffix(".clone()").unwrap_or(expr_s.as_str());
+                    format!("&{}", bare)
+                } else if subject_is_field_like && !expr_s.ends_with(".clone()") && !subject_is_exempt_special_form {
+                    format!("{}.clone()", expr_s)
+                } else {
+                    expr_s
+                };
+                format!("let {} = {}", self.emit_pattern(pat), expr_s)
             }
             CondClause::Expr(e) => self.emit_expr(e),
         }).collect::<Vec<_>>().join(" && ")
@@ -1139,13 +1178,47 @@ impl Transpiler {
         // docs/self-field-loop-match-borrow-bug.md.
         let subject_is_field_like = matches!(&s.subject.kind, ExprKind::Field(..))
             || self.resolve_self_field_type(&s.subject).is_some();
-        let subj_raw = if subject_is_field_like
-            && !subj_raw.ends_with(".clone()")
-            && !subj_raw.starts_with('&')
-            && !subj_raw.starts_with("Arc::")
-            && !subj_raw.starts_with("Rc::")
-            && !subj_raw.starts_with("{ let __g")
-        {
+        // A *direct* field read — `self.field`/`other.field`, or the implicit bare-field
+        // spelling of the same — as opposed to a nested chain (`self.inner.field`) or a
+        // read through a temporary (a lock guard, a function call result). Only this
+        // narrower shape is safe to match *by reference* instead of cloning: the receiver
+        // (`self`/`other`) is a live binding for the whole statement, not a temporary that
+        // could be dropped out from under the reference (see the Mutex-guard block below,
+        // which this deliberately does not touch).
+        let is_direct_field_access = match &s.subject.kind {
+            ExprKind::Field(obj, _) => matches!(&obj.kind, ExprKind::Var(_)),
+            ExprKind::Var(_) => self.resolve_self_field_type(&s.subject).is_some(),
+            _ => false,
+        };
+        // When no arm pattern actually captures a variant's payload (bare variant tags,
+        // wildcards, a `_` placeholder — "dispatch on the tag only", the common shape for a
+        // state-machine-style match), nothing downstream needs to *own* the matched value:
+        // a reference is always enough, since match ergonomics binds any (here,
+        // nonexistent) pattern variables the same way whether the scrutinee is owned or
+        // `&`. Skipping the clone mostly matters for a data-carrying enum (a
+        // `Vec`/`Box`/nested-struct payload would otherwise be deep-copied on every call
+        // just to read the tag) — a field-less enum already derives `Copy`, so its clone
+        // was already free either way. An arm that DOES bind a variant's payload keeps the
+        // unconditional clone below (the safe fallback) — reference-binding a payload would
+        // need per-field mut/move analysis this doesn't attempt.
+        let arms_bind_payload = s.arms.iter().any(|arm| {
+            let mut bound = Vec::new();
+            for p in &arm.patterns {
+                Self::collect_pattern_bindings(p, &mut bound);
+            }
+            !bound.is_empty()
+        });
+        let subject_is_exempt_special_form = subj_raw.starts_with('&')
+            || subj_raw.starts_with("Arc::")
+            || subj_raw.starts_with("Rc::")
+            || subj_raw.starts_with("{ let __g");
+        let subj_raw = if is_direct_field_access && !arms_bind_payload && !subject_is_exempt_special_form {
+            // Strip any `.clone()` emit_expr already appended for the implicit bare-field
+            // spelling (its own generic auto-clone, independent of match codegen) — the
+            // borrow below makes it unnecessary.
+            let bare = subj_raw.strip_suffix(".clone()").unwrap_or(subj_raw.as_str());
+            format!("&{}", bare)
+        } else if subject_is_field_like && !subj_raw.ends_with(".clone()") && !subject_is_exempt_special_form {
             format!("{}.clone()", subj_raw)
         } else {
             subj_raw
@@ -1259,7 +1332,8 @@ impl Transpiler {
         let subject_is_self = subj == "self";
         let subject_is_ref = subject_is_self
             || matches!(&s.subject.kind, ExprKind::Var(vname) if subj == *vname && self.is_ref_binding(vname))
-            || (is_smart_ptr && !matches!(&subj_ty, Some(Type::Qualified(_, OwnerQual::Owned))));
+            || (is_smart_ptr && !matches!(&subj_ty, Some(Type::Qualified(_, OwnerQual::Owned))))
+            || (is_direct_field_access && !arms_bind_payload && !subject_is_exempt_special_form);
         self.line(&format!("match {} {{", subj));
         self.indent += 1;
         for arm in arms_ref {
@@ -1899,7 +1973,7 @@ impl Transpiler {
         }
     }
 
-    fn collect_pattern_bindings(pat: &Pattern, out: &mut Vec<String>) {
+    pub(crate) fn collect_pattern_bindings(pat: &Pattern, out: &mut Vec<String>) {
         match pat {
             Pattern::Bind(n) => out.push(n.clone()),
             Pattern::Variant(_, fields) => {

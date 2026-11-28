@@ -1,0 +1,7 @@
+isCircle: true true
+labelBare (before): nil
+labelExplicit (before): nil
+external: circle (external)
+spins: 1
+isCircle (after): false
+labelExplicit (after): done

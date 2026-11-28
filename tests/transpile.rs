@@ -1159,6 +1159,20 @@ transpile_test!(interp_escaped_quote_hole);
 transpile_test!(self_field_loop_match_borrow);
 transpile_test!(match_outer_subject_in_loop);
 
+// Cost follow-up to self_field_loop_match_borrow above: a `match` over a borrowed
+// struct/enum field whose arms never bind a variant's payload (tag-only dispatch)
+// now matches by reference instead of cloning the whole field — see tests/cases/
+// match_payload_clone.br's own doc comment and tests/match_payload_clone.rs
+// (which asserts the exact codegen shape directly). Also registered in
+// tests/run.rs for the interpreter-parity baseline.
+transpile_test!(match_payload_clone);
+
+// Same follow-up extended to `if let`/`while let`'s own pattern-destructuring forms —
+// which, for the explicit `self.field`/`other.field` spelling, also fixes a real
+// pre-existing E0507 (not just a cost issue): see tests/cases/if_let_payload_clone.br's
+// own doc comment and tests/if_let_payload_clone.rs. Also registered in tests/run.rs.
+transpile_test!(if_let_payload_clone);
+
 // Follow-up to e0247ff ("assigning a plain value to a T? struct field misses Some()
 // wrap"): that fix's `target_field_ty` resolution (`emit_expr_assign` in
 // src/transpiler/emit_expr.rs) only ever consulted `struct_fields`, which exists solely

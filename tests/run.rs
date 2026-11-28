@@ -584,6 +584,8 @@ interp_test!(json_single_letter_type_names);
 // semantic baseline `transpile_test!` below is pinned against.
 interp_test!(self_field_loop_match_borrow);
 interp_test!(match_outer_subject_in_loop);
+interp_test!(match_payload_clone);
+interp_test!(if_let_payload_clone);
 
 // Regression: named qualifier groups ('one/'many/'mut/'req) on a function
 // parameter -- see tests/cases/qualifier_group_param.br's doc comment and the

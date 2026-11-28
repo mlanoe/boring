@@ -1,0 +1,57 @@
+# Cost follow-up to self_field_loop_match_borrow.br / docs/self-field-loop-match-borrow-bug.md:
+# that fix made `match` over a borrowed struct/enum field correct (clone the whole field
+# before matching, so arms can bind by value without moving out of `&self`/`&mut self`) but
+# always paid for the clone, even when no arm actually captures a variant's payload -- a
+# "dispatch on the tag only" match, the common shape for state-machine-style code, never
+# needs to own the matched value at all. For a field-less enum the clone was already free
+# (derives `Copy`); for a *data-carrying* enum (`Shape` below) it would be a real,
+# unnecessary deep clone on every call.
+#
+# `emit_match.rs`'s `emit_match` now matches such a tag-only subject *by reference*
+# (`match &self.shape { ... }`) instead, for a direct field read (`self.field`/`other.field`,
+# or the equivalent bare implicit-self spelling) -- see `is_direct_field_access` /
+# `arms_bind_payload` there. An arm that DOES bind a payload (`area()` below) still falls
+# back to the safe unconditional clone.
+
+enum Shape:
+    Circle(float)
+    Rect(float, float)
+
+struct Holder:
+    Shape shape
+    var int mutations = 0
+
+    # Tag-only dispatch (no arm binds a payload) -- must borrow, never clone.
+    req string tag():
+        match shape:
+            Circle(_): "circle"
+            Rect(_, _): "rect"
+
+    # An arm binds the payload (`r`/`w`/`h`) -- must still clone (safe fallback).
+    req float area():
+        match shape:
+            Circle(r): 3.14159 * r * r
+            Rect(w, h): w * h
+
+    # Same tag-only shape, but inside a `def` (mutating, `&mut self`) method --
+    # the field must stay mutable/usable afterward (nothing here moves it).
+    def bump():
+        match shape:
+            Circle(_): mutations += 1
+            Rect(_, _): mutations += 2
+
+# Tag-only dispatch on an explicit `other.field` (not `self`) -- the other half of
+# `is_direct_field_access`'s direct-field check.
+string describe(Holder h):
+    match h.shape:
+        Circle(_): "circle (external)"
+        Rect(_, _): "rect (external)"
+
+def main():
+    mut holder = Holder(Shape.Circle(2.0), 0)
+    print "tag: {holder.tag()}"
+    print "area: {holder.area()}"
+    print "external: {describe(holder)}"
+    holder.bump()
+    holder.bump()
+    print "mutations: {holder.mutations}"
