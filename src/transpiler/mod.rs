@@ -1376,6 +1376,9 @@ struct Transpiler {
     /// (e.g. from matching `self` or a borrowed parameter) and must therefore clone rather
     /// than move when read by value.
     pub(crate) ref_bound_vars: std::collections::HashSet<String>,
+    /// `if let Pat = subject` clauses (keyed by the subject `Expr`'s address) that
+    /// `ref_match_plan` cleared to borrow their subject: the bindings to write `ref name`.
+    pub(crate) letpat_ref_plans: std::collections::HashMap<usize, std::collections::HashSet<String>>,
     /// While a function body is emitted: the qualifier its signature gave each typed parameter
     /// (`None` = by value). `infer_qualifiers` runs again on every nested body slice (match arm,
     /// `if` branch, ...) and would otherwise re-decide the parameters from that slice alone —
@@ -2209,6 +2212,7 @@ impl Transpiler {
             unlent_probe: std::collections::HashSet::new(),
             last_use_sites: std::collections::HashSet::new(),
             ref_bound_vars: std::collections::HashSet::new(),
+            letpat_ref_plans: std::collections::HashMap::new(),
             pinned_param_quals: None,
             last_use_table: Default::default(),
             immutable_local_vars: std::collections::HashSet::new(),

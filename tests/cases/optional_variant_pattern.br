@@ -1,0 +1,83 @@
+# Two transpiler gaps, both producing code that failed to compile in rustc:
+#  1. a bare variant pattern over an OPTIONAL subject (`if let Circle(r) = maybe`, `while let`,
+#     `match cur:` over a `Tok?` field/param) must mean `Some(Circle(r))`; it was emitted without
+#     the `Some`, an E0308 `expected Option<Shape>, found Shape`.
+#  2. `count += xs.len()` on an `int` field: `len()` is a `uint`, so the field's `isize += usize` has
+#     no impl; the right side is now cast to the field's integer type (as a local already was).
+
+enum Shape:
+    Circle(float)
+    Rect(float, float)
+
+struct Holder:
+    Shape? maybe
+    var [float] pts = []
+    var int count = 0
+
+    req float firstMaybe():
+        if let Circle(r) = maybe:
+            return r
+        0.0
+
+    req float firstExplicit():
+        if let Circle(r) = self.maybe:
+            return r
+        0.0
+
+    def bump():
+        count += pts.len()
+
+float loc(Shape? s):
+    if let Circle(r) = s:
+        return r
+    0.0
+
+
+enum Tok:
+    Word(string)
+    Num(int)
+
+struct P:
+    var Tok? cur = nil
+    var int total = 0
+
+    req string show():
+        match cur:
+            Word(w): w
+            Num(n): "n"
+            _: "none"
+
+    req int num():
+        if let Num(n) = cur:
+            return n
+        0
+
+    req string word():
+        if let Word(w) = self.cur:
+            return w
+        ""
+
+    def int eat():
+        var int k = 0
+        while let Num(n) = cur:
+            k += n
+            cur = nil
+        k
+
+def main():
+    mut h = Holder(Shape.Circle(2.0), [1.0, 2.0], 0)
+    print h.firstMaybe()
+    print h.firstExplicit()
+    h.bump()
+    print h.count
+    print loc(Shape.Circle(5.0))
+    print loc(nil)
+    mut p = P(Tok.Word("hi"), 0)
+    print p.show()
+    print p.num()
+    print p.word()
+    p.cur = Tok.Num(7)
+    print p.show()
+    print p.num()
+    print p.eat()
+    print p.show()

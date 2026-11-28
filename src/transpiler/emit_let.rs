@@ -2942,6 +2942,35 @@ impl Transpiler {
     }
 
     pub(crate) fn emit_let_value(&self, declared_ty: Option<&Type>, value: &Expr) -> String {
+        let out = self.emit_let_value_inner(declared_ty, value);
+        self.coerce_int_value(declared_ty, value, out)
+    }
+
+    /// `let int k = xs.len()` / `let int j = some_uint`: Rust has no implicit `usize` → `isize`
+    /// (or any other integer-to-integer) conversion, so cast a plain integer variable, field or
+    /// `len()` read whose type differs from the declared integer type. Literals and anything
+    /// already cast are left alone.
+    pub(crate) fn coerce_int_value(&self, declared_ty: Option<&Type>, value: &Expr, out: String) -> String {
+        let Some(t) = declared_ty else { return out };
+        let t = t.without_mut();
+        if !matches!(value.kind, ExprKind::Var(_) | ExprKind::Field(..))
+            && !matches!(&value.kind, ExprKind::MethodCall(_, m, a) if m == "len" && a.is_empty())
+        {
+            return out;
+        }
+        let lt = match t {
+            Type::Named(n) => normalize_type_name(n, self.use_rc_str()),
+            Type::Qualified(..) | Type::Optional(_) => return out,
+            other => self.emit_type(other),
+        };
+        if !is_integer_rust_type(&lt) { return out; }
+        match self.compound_int_rust_type(value, Some(&out)) {
+            Some(rt) if rt != lt => format!("(({}) as {})", out, lt),
+            _ => out,
+        }
+    }
+
+    fn emit_let_value_inner(&self, declared_ty: Option<&Type>, value: &Expr) -> String {
         if let Some(t) = declared_ty { self.register_elem_wrap_lits(t, value); }
         // `let q = coll[i]` over a managed-mode `'owned` element (a bare lock cell, not a shareable
         // handle): `q` is an independent copy of the held value, like the `Box<T>` clone of strict mode.

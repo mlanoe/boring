@@ -69,12 +69,18 @@ fn tag_only_match_over_a_field_borrows_instead_of_cloning() {
         tag_body
     );
 
-    // ── `area()`: an arm binds the payload — must still use the safe clone ───
+    // ── `area()`: arms bind `Copy` payloads — borrow the subject, copy the payloads ──
     let area_body = body_of("fn area", "fn bump");
     assert!(
-        area_body.contains("self.shape.clone()"),
-        "expected a payload-binding match over `self.shape` to still clone the subject \
-         before matching by value — generated function:\n{}",
+        area_body.contains("match &self.shape {") && area_body.contains("&Shape::Circle(r) =>"),
+        "expected a payload-binding match over `self.shape` to borrow the subject and \
+         bind its `Copy` payloads by value (`ref_match_plan`) — generated function:\n{}",
+        area_body
+    );
+    assert!(
+        !area_body.contains(".clone()"),
+        "a payload-binding match over `self.shape` should no longer clone it — \
+         generated function:\n{}",
         area_body
     );
 

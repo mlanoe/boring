@@ -2707,6 +2707,14 @@ impl Transpiler {
                         self.str_from(&escape_str(s))
                     } else { rs_expr.clone() }
                 } else { rs_expr };
+                // A ref-bound pattern variable (`&Arc<str>`) against an owned string: compare
+                // through the reference.
+                let ref_bound_bare = |e: &Expr, s: &str| matches!(&e.kind, ExprKind::Var(v)
+                    if self.ref_bound_vars.contains(v.as_str()) && s == v.as_str()
+                        && self.var_types.get(v.as_str()).is_some_and(|t| !Self::is_copy_type(t)));
+                let (lb, rb) = (ref_bound_bare(l, &ls), ref_bound_bare(r, &rs));
+                let ls = if lb && !rb && !self.is_borrowed_param_expr(r) { format!("(*{})", ls) } else { ls };
+                let rs = if rb && !lb && !self.is_borrowed_param_expr(l) { format!("(*{})", rs) } else { rs };
                 return format!("({} {} {})", ls, binop_str(op), rs);
             }
         }
@@ -2719,6 +2727,17 @@ impl Transpiler {
             // A pattern variable bound by reference (`ref_bound_vars`) is a `&T` as well.
             let ref_bound = |e: &Expr| matches!(&e.kind, ExprKind::Var(v) if self.ref_bound_vars.contains(v.as_str()));
             let (l_ref, r_ref) = (self.is_borrowed_param_expr(l), self.is_borrowed_param_expr(r));
+            // A ref-bound pattern variable compared with a plain value (`s == "big"` where `s`
+            // is `&Arc<str>`): compare through the reference as well.
+            // Only for a binding of known non-`Copy` type: a `Copy` payload matched out of a
+            // dereferenced place (`match *rc`) is ref-registered but bound by value.
+            let ref_non_copy = |e: &Expr| ref_bound(e) && matches!(&e.kind, ExprKind::Var(v)
+                if self.var_types.get(v.as_str()).is_some_and(|t| !Self::is_copy_type(t)));
+            let (l_ref, r_ref) = if !l_ref && !r_ref && ref_non_copy(l) != ref_non_copy(r) {
+                (ref_non_copy(l), ref_non_copy(r))
+            } else {
+                (l_ref, r_ref)
+            };
             if l_ref != r_ref && !(l_ref && ref_bound(r)) && !(r_ref && ref_bound(l)) {
                 let ls = if l_ref { format!("(*{})", ls) } else { ls };
                 let rs = if r_ref { format!("(*{})", rs) } else { rs };
@@ -2726,6 +2745,23 @@ impl Transpiler {
             }
         }
         format!("({} {} {})", ls, binop_str(op), rs)
+    }
+
+    /// The Rust integer type of `e` when statically known: a typed local or field (explicit
+    /// `self.f` or bare), an explicit cast, or a collection `len()` (`usize` — `emitted` is the
+    /// expression's own text, used to tell it from a string `len()`, which is `isize`).
+    pub(crate) fn compound_int_rust_type(&self, e: &Expr, emitted: Option<&str>) -> Option<String> {
+        if let ExprKind::MethodCall(_, m, a) = &e.kind {
+            if m == "len" && a.is_empty() && emitted.is_some_and(|t| t.ends_with(".len() as usize")) {
+                return Some("usize".to_string());
+            }
+        }
+        let ty = self.resolve_expr_type(e).or_else(|| self.resolve_self_field_type(e))?;
+        let rust = match ty.without_mut() {
+            Type::Named(n) => normalize_type_name(n, self.use_rc_str()),
+            other => self.emit_type(other),
+        };
+        if is_integer_rust_type(&rust) { Some(rust) } else { None }
     }
 
     /// `v`, a parameter of the current function emitted as a plain Rust reference (`&T` /
@@ -3506,6 +3542,25 @@ impl Transpiler {
     fn emit_expr_assign(&self, target: &Expr, value: &Expr) -> String {
         if let Some(code) = self.emit_assign_hoisting_self_reading_indices(target, value) {
             return code;
+        }
+        // `m = xs.len()` / `m = some_uint` on an `int` target: no implicit integer conversion in
+        // Rust. Assign a cast of the value instead (a typed `let` does the same through
+        // `coerce_int_value`), only for a plain variable/field target and a plain integer
+        // variable/field/`len()` value.
+        if matches!(target.kind, ExprKind::Var(_) | ExprKind::Field(..))
+            && (matches!(value.kind, ExprKind::Var(_) | ExprKind::Field(..))
+                || matches!(&value.kind, ExprKind::MethodCall(_, m, a) if m == "len" && a.is_empty()))
+        {
+            if let (Some(lt), Some(ty)) = (
+                self.compound_int_rust_type(target, None),
+                self.resolve_expr_type(target).or_else(|| self.resolve_self_field_type(target)),
+            ) {
+                let rhs = self.emit_expr_owned(value);
+                if self.compound_int_rust_type(value, Some(&rhs)).is_some_and(|rt| rt != lt) {
+                    let cast = Expr { kind: ExprKind::Cast(Box::new(value.clone()), ty.without_mut().clone()), ..value.clone() };
+                    return self.emit_expr_assign_inner(target, &cast);
+                }
+            }
         }
         self.emit_expr_assign_inner(target, value)
     }
@@ -4488,6 +4543,15 @@ impl Transpiler {
                         if let Some(fmt) = self.fixed_fmt_of_expr(lhs_copy) {
                             if let Some(lit) = self.emit_fixed_literal(rhs, &fmt) {
                                 rhs_s = lit;
+                            }
+                        }
+                        // `count += xs.len()` on an `int` field: `len()` is a `uint` (`usize`) and Rust has
+                        // no `isize += usize`. (A local target already goes through the wrapping
+                        // branch above, which casts.) Cast the right side to the target's integer
+                        // type when both sides are integers of different types.
+                        if let (Some(lt), Some(rt)) = (self.compound_int_rust_type(lhs_copy, None), self.compound_int_rust_type(rhs, Some(&rhs_s))) {
+                            if lt != rt {
+                                rhs_s = format!("(({}) as {})", rhs_s, lt);
                             }
                         }
                         return format!("{} {} {}", target_s, op_str, rhs_s);

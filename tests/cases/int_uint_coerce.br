@@ -1,0 +1,33 @@
+# `int` <- `uint` mixing: `len()` and `uint` variables/fields are `usize` in Rust, which has no implicit
+# integer conversion. A typed `let`, a plain assignment, a call argument and a compound assignment on a
+# field now cast the value to the target's integer type (a compound assignment on a local already did).
+
+struct H:
+    var [int] xs = []
+    var uint u = 2
+
+    req int size():
+        let int k = xs.len()
+        let int j = u
+        var int m = 0
+        m = xs.len()
+        k + j + m
+
+int f([int] a):
+    a.len()
+
+def g(int n):
+    print n
+
+def main():
+    let uint u = 3
+    let int m = u
+    let [int] a = [1]
+    let int k = a.len()
+    var int z = 0
+    z = a.len()
+    g(a.len())
+    let int r = f(a)
+    print m + k + z + r
+    var H h = H([1, 2], 2)
+    print h.size()

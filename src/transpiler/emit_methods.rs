@@ -8540,6 +8540,7 @@ impl Transpiler {
             unlent_probe: std::collections::HashSet::new(),
             last_use_sites: self.last_use_sites.clone(),
             ref_bound_vars: self.ref_bound_vars.clone(),
+            letpat_ref_plans: std::collections::HashMap::new(),
             pinned_param_quals: self.pinned_param_quals.clone(),
             last_use_table: self.last_use_table.clone(),
             immutable_local_vars: self.immutable_local_vars.clone(),

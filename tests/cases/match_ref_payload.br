@@ -1,0 +1,128 @@
+# Follow-up to match_payload_clone.br / if_let_payload_clone.br: a `match`/`if let`/
+# `while let` whose patterns DO bind a variant's payload no longer clones the whole subject
+# (a field, or a local reused afterwards) before matching. `ref_match_plan` (emit_match.rs)
+# borrows it instead -- `match &self.node { &Node::Pair(ref p, ref s) => .. }` -- binding
+# `Copy` payloads by value and the others by reference, and keeps the clone whenever the
+# borrow could not compile: an arm that reassigns the matched field (`flip`), calls a
+# mutating method on `self` (`deep`), or a `while let` whose body reassigns its subject
+# (`drain`).
+
+struct Point:
+    float x
+    float y
+
+    req float norm():
+        x * x + y * y
+
+enum Node:
+    Leaf(int)
+    Pair(Point, string)
+    Many([int])
+    Tagged({string=int})
+
+float pnorm(Point p):
+    p.norm()
+
+int total([int] xs):
+    var int t = 0
+    for x in xs:
+        t += x
+    t
+
+struct Tree:
+    var Node node
+    var int hits = 0
+
+    # struct / string / array / dict payloads, read in place
+    req float score():
+        match node:
+            Leaf(n): n as float
+            Pair(p, s):
+                if s == "big":
+                    p.norm() * 2.0
+                else:
+                    pnorm(p)
+            Many(xs): total(xs) as float
+            Tagged(d): d.len() as float
+
+    # payload returned as an owned value: cloned there, not the whole subject
+    req Point? point():
+        match node:
+            Pair(p, _): p
+            _: nil
+
+    req string label():
+        if let Pair(_, s) = node:
+            return s
+        "none"
+
+    req [int] items():
+        match self.node:
+            Many(xs): xs
+            _: []
+
+    # mutating method writing another field: the borrow of `node` stays valid
+    def record():
+        match node:
+            Many(xs):
+                hits += xs.len() as int
+            Leaf(n):
+                hits += n
+            _: hits += 0
+
+    # an arm reassigns the matched field: keeps the clone
+    def flip():
+        match node:
+            Leaf(n): node = Node.Many([n, n])
+            Many(xs): node = Node.Leaf(xs.len() as int)
+            _: hits += 0
+
+    # an arm calls a mutating method on self: keeps the clone
+    def deep():
+        match node:
+            Many(xs):
+                self.record()
+                hits += xs.len() as int
+            _: hits += 0
+
+    # the loop body reassigns the subject: keeps the clone
+    def int drain():
+        var int n = 0
+        while let Many(xs) = node:
+            n += xs.len() as int
+            node = Node.Leaf(n)
+        n
+
+# a local still used after the match: borrowed instead of cloned
+int localUse():
+    let n = Node.Many([1, 2, 3])
+    var int r = 0
+    match n:
+        Many(xs): r = total(xs)
+        _: r = 0
+    if let Many(xs) = n:
+        r += xs.len() as int
+    print n
+    r
+
+def main():
+    mut t = Tree(Node.Pair(Point(3.0, 4.0), "big"), 0)
+    print t.score()
+    if let p = t.point():
+        print p.x
+    print t.label()
+    t.node = Node.Pair(Point(1.0, 1.0), "small")
+    print t.score()
+    t.node = Node.Many([4, 5])
+    print t.score()
+    print t.items()
+    t.record()
+    t.deep()
+    print t.hits
+    t.flip()
+    print t.node
+    t.flip()
+    print t.drain()
+    print localUse()
+    t.node = Node.Tagged({"a" = 1})
+    print t.score()

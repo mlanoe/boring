@@ -586,6 +586,9 @@ interp_test!(self_field_loop_match_borrow);
 interp_test!(match_outer_subject_in_loop);
 interp_test!(match_payload_clone);
 interp_test!(if_let_payload_clone);
+interp_test!(match_ref_payload);
+interp_test!(optional_variant_pattern);
+interp_test!(int_uint_coerce);
 
 // Regression: named qualifier groups ('one/'many/'mut/'req) on a function
 // parameter -- see tests/cases/qualifier_group_param.br's doc comment and the

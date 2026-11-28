@@ -268,6 +268,7 @@ impl Transpiler {
         }
         let val = self.emit_expr(&s.value);
         if let Some(pat) = &s.pattern {
+            let pat = &self.letpat_effective(pat, &s.value);
             // `while let Some(x) = expr:` — explicit pattern form
             //
             // Mirror `if let`'s own `CondClause::LetPat` handling (emit_match.rs) — a
@@ -290,7 +291,26 @@ impl Transpiler {
                 || val.starts_with("Arc::")
                 || val.starts_with("Rc::")
                 || val.starts_with("{ let __g");
-            let val = if is_direct_field_access && !pattern_binds_payload && !subject_is_exempt_special_form {
+            // A payload-binding pattern: borrow the subject too when `ref_match_plan` proves
+            // it safe (`while let &Pat(ref x) = &self.field`), instead of cloning it on every
+            // iteration.
+            let ref_plan = if pattern_binds_payload && !Self::subject_text_blocks_ref_match(&val) {
+                self.ref_match_plan(&s.value, &[(std::slice::from_ref(pat), None, &s.body, None)])
+            } else {
+                None
+            };
+            let mut newly_ref = Vec::new();
+            let mut ref_types = None;
+            if let Some(refs) = &ref_plan {
+                for r in refs {
+                    if self.ref_bound_vars.insert(r.clone()) { newly_ref.push(r.clone()); }
+                }
+                ref_types = Some(self.register_ref_pattern_types(pat, &s.value));
+            }
+            let val = if ref_plan.is_some() {
+                let bare = val.strip_suffix(".clone()").unwrap_or(val.as_str());
+                format!("&{}", bare)
+            } else if is_direct_field_access && !pattern_binds_payload && !subject_is_exempt_special_form {
                 let bare = val.strip_suffix(".clone()").unwrap_or(val.as_str());
                 format!("&{}", bare)
             } else if subject_is_field_like && !val.ends_with(".clone()") && !subject_is_exempt_special_form {
@@ -299,7 +319,10 @@ impl Transpiler {
                 val
             };
             Self::collect_pattern_binds(pat, &mut self.known_local_vars);
-            let pat_s = self.emit_pattern(pat);
+            let pat_s = match &ref_plan {
+                Some(refs) => self.emit_ref_pattern(pat, refs),
+                None => self.emit_pattern(pat),
+            };
             self.line(&format!("while let {} = {} {{", pat_s, val));
             self.indent += 1;
             // The common `Some(name)` shape gets the same inner-type propagation
@@ -321,6 +344,8 @@ impl Transpiler {
             if let Some(name) = &simple_bind {
                 self.unregister_optional_binding_type(name);
             }
+            for r in &newly_ref { self.ref_bound_vars.remove(r.as_str()); }
+            if let Some(scope) = ref_types { self.restore_ref_pattern_types(scope); }
             self.indent -= 1;
             self.line("}");
             return;

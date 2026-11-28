@@ -85,20 +85,23 @@ fn if_let_and_while_let_tag_only_match_borrows_payload_binding_still_clones() {
         is_circle_explicit_body
     );
 
-    // ── `labelBare()`/`labelExplicit()`: payload captured — must still clone ──
+    // ── `labelBare()`/`labelExplicit()`: payload captured — borrow the subject and
+    // bind the non-`Copy` payload `ref` (cloned only where an owned value is returned) ──
     let label_bare_body = body_of("fn labelBare", "fn labelExplicit");
     assert!(
-        label_bare_body.contains("self.shape.clone()"),
-        "expected a payload-capturing `if let` over a bare field to still clone the \
-         subject before matching by value — generated function:\n{}",
+        label_bare_body.contains("if let &Shape::Labeled(ref name, _) = &self.shape {")
+            && !label_bare_body.contains("self.shape.clone()"),
+        "expected a payload-capturing `if let` over a bare field to borrow the subject \
+         (`ref_match_plan`) — generated function:\n{}",
         label_bare_body
     );
     let label_explicit_body = body_of("fn labelExplicit", "fn spinUntilLabeled");
     assert!(
-        label_explicit_body.contains("self.shape.clone()"),
-        "expected a payload-capturing `if let` over `self.shape` to clone it — this \
-         is the case that used to fail to compile at all (E0507) before the fix, \
-         since `name: string` (Arc<str>) is not `Copy` — generated function:\n{}",
+        label_explicit_body.contains("if let &Shape::Labeled(ref name, _) = &self.shape {")
+            && !label_explicit_body.contains("self.shape.clone()"),
+        "expected a payload-capturing `if let` over `self.shape` to borrow it — moving \
+         `name: string` (Arc<str>, not `Copy`) out of it by value would be E0507 — \
+         generated function:\n{}",
         label_explicit_body
     );
 

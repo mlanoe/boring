@@ -81,6 +81,7 @@ impl Transpiler {
         // it isn't part of. Unlike `guard let` (emit_flow.rs's `emit_guard`), which lives
         // to the end of the enclosing function and needs no cleanup at all.
         let scope = self.register_if_let_clause_bindings(&s.clauses);
+        let refs = self.plan_letpat_refs(&s.clauses, &s.then_body);
         let cond_s = self.emit_cond_clauses(&s.clauses);
         for c in &s.clauses {
             if let CondClause::Let(name, expr) = c {
@@ -101,10 +102,12 @@ impl Transpiler {
             self.emit_loop_body(&s.then_body);
         }
         self.indent -= 1;
+        self.end_letpat_refs(refs);
         self.unregister_if_let_clause_bindings(&scope);
         self.mark_lent_if_let_bindings(&s.clauses, header_at, body_at);
         for branch in &s.elif_branches {
             let scope = self.register_if_let_clause_bindings(&branch.clauses);
+            let refs = self.plan_letpat_refs(&branch.clauses, &branch.body);
             let elif_cond_s = self.emit_cond_clauses(&branch.clauses);
             for c in &branch.clauses {
                 if let CondClause::Let(name, expr) = c {
@@ -123,6 +126,7 @@ impl Transpiler {
                 self.emit_loop_body(&branch.body);
             }
             self.indent -= 1;
+            self.end_letpat_refs(refs);
             self.unregister_if_let_clause_bindings(&scope);
         }
         if let Some(else_body) = &s.else_body {
@@ -136,6 +140,47 @@ impl Transpiler {
             self.indent -= 1;
         }
         self.line("}");
+    }
+
+    /// `if let Circle(r) = maybe` over an optional (`Shape?`) subject: the bare variant pattern
+    /// means `Some(Circle(r))` (as it already does for `match`), which Rust needs spelled out.
+    pub(crate) fn letpat_effective(&self, pat: &Pattern, subject: &Expr) -> Pattern {
+        let is_variant = matches!(pat, Pattern::Variant(n, _) if !matches!(n.as_str(), "Some" | "some" | "None" | "none"));
+        if is_variant && self.expr_produces_optional(subject) {
+            Pattern::Some(Box::new(pat.clone()))
+        } else {
+            pat.clone()
+        }
+    }
+
+    /// Plan a by-reference subject (`ref_match_plan`) for each payload-binding `if let Pat =
+    /// subject` clause guarding `body`; the planned `ref` bindings are recorded for
+    /// `emit_cond_clauses` and marked ref-bound for the body. Returns the names newly marked,
+    /// for `end_letpat_refs`.
+    pub(crate) fn plan_letpat_refs(&mut self, clauses: &[CondClause], body: &[Stmt]) -> (Vec<String>, Vec<RefPatternTypesScope>) {
+        let mut newly = Vec::new();
+        let mut scopes = Vec::new();
+        for c in clauses {
+            let CondClause::LetPat(pat, expr) = c else { continue };
+            let pat = &self.letpat_effective(pat, expr);
+            let mut bound = Vec::new();
+            Self::collect_pattern_bindings(pat, &mut bound);
+            if bound.iter().all(|b| b == "_") { continue; }
+            if Self::subject_text_blocks_ref_match(&self.emit_expr(expr)) { continue; }
+            let pats = std::slice::from_ref(pat);
+            let Some(refs) = self.ref_match_plan(expr, &[(pats, None, body, None)]) else { continue };
+            for r in &refs {
+                if self.ref_bound_vars.insert(r.clone()) { newly.push(r.clone()); }
+            }
+            self.letpat_ref_plans.insert(expr as *const Expr as usize, refs);
+            scopes.push(self.register_ref_pattern_types(pat, expr));
+        }
+        (newly, scopes)
+    }
+
+    pub(crate) fn end_letpat_refs(&mut self, (newly, scopes): (Vec<String>, Vec<RefPatternTypesScope>)) {
+        for r in &newly { self.ref_bound_vars.remove(r.as_str()); }
+        for s in scopes.into_iter().rev() { self.restore_ref_pattern_types(s); }
     }
 
     /// An `if let x = opt:` binding the body lends as `&mut x` (to a `mut` parameter) must be
@@ -505,6 +550,11 @@ impl Transpiler {
                 // `Copy`) but a real saving for a data-carrying one; fall back to the clone
                 // whenever the pattern DOES bind something, which is always correct.
                 let expr_s = self.emit_expr(expr);
+                let pat = &self.letpat_effective(pat, expr);
+                if let Some(refs) = self.letpat_ref_plans.get(&(expr as *const Expr as usize)) {
+                    let bare = expr_s.strip_suffix(".clone()").unwrap_or(expr_s.as_str());
+                    return format!("let {} = &{}", self.emit_ref_pattern(pat, refs), bare);
+                }
                 let mut bound = Vec::new();
                 Self::collect_pattern_bindings(pat, &mut bound);
                 let pattern_binds_payload = !bound.is_empty();
@@ -871,6 +921,198 @@ impl Transpiler {
         }
     }
 
+    /// The binding root of a subject that may be matched *by reference* instead of cloned:
+    /// `(base, Some(field))` for a direct field read (`self.field`/`other.field`, or the bare
+    /// implicit-self spelling, whose base is `self`), `(base, None)` for a plain local.
+    fn ref_match_root(&self, subject: &Expr) -> Option<(String, Option<String>)> {
+        match &subject.kind {
+            ExprKind::Field(obj, f) => match &obj.kind {
+                ExprKind::Var(b) => Some((b.clone(), Some(f.clone()))),
+                _ => None,
+            },
+            ExprKind::Var(v) if self.resolve_self_field_type(subject).is_some() => {
+                Some(("self".to_string(), Some(v.clone())))
+            }
+            ExprKind::Var(v) if v != "self"
+                && !self.is_ref_binding(v)
+                && !self.shared_ref_params.contains(v.as_str())
+                && !matches!(self.local_type(v.as_str()).map(|t| t.without_mut()), Some(Type::Qualified(..))) =>
+            {
+                Some((v.clone(), None))
+            }
+            _ => None,
+        }
+    }
+
+    /// The enum type of a `match`/`if let` subject, when it can be read off the subject itself.
+    fn ref_match_subject_enum(&self, subject: &Expr) -> Option<String> {
+        let is_enum = |n: &str| self.enum_variant_fields.keys().any(|k| k.strip_prefix(n).is_some_and(|r| r.starts_with("::")));
+        self.resolve_expr_struct_type(subject).filter(|n| is_enum(n)).or_else(|| match &subject.kind {
+            ExprKind::Var(v) => match self.local_type(v.as_str()).map(|t| t.without_mut()) {
+                Some(Type::Named(n)) if is_enum(n) => Some(n.clone()),
+                Some(Type::Optional(i)) => match i.without_mut() { Type::Named(n) if is_enum(n) => Some(n.clone()), _ => None },
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    /// Register the payload types of a by-reference `if let`/`while let` pattern for its body
+    /// (`var_types`, `string_vars`, `var_struct_types`), so a read of a `ref` binding that
+    /// needs an owned value (`return s`) is cloned. Returns what to restore afterwards.
+    pub(crate) fn register_ref_pattern_types(&mut self, pat: &Pattern, subject: &Expr) -> RefPatternTypesScope {
+        let subj_enum = self.ref_match_subject_enum(subject);
+        let mut types: Vec<(String, Type)> = Vec::new();
+        Self::collect_pattern_var_types(pat, &self.enum_variant_field_types, subj_enum.as_deref().or(self.match_subject_enum.as_deref()), &mut types);
+        let mut scope = RefPatternTypesScope::default();
+        for (name, ty) in types {
+            scope.saved.push((
+                name.clone(),
+                self.var_types.get(&name).cloned(),
+                self.string_vars.contains(&name),
+                self.var_struct_types.get(&name).cloned(),
+            ));
+            if Self::is_string_type(&ty) { self.string_vars.insert(name.clone()); }
+            if let Type::Named(n) = ty.without_mut() {
+                if self.is_known_user_type(n.as_str()) { self.var_struct_types.insert(name.clone(), n.clone()); }
+            }
+            self.var_types.insert(name, ty);
+        }
+        scope
+    }
+
+    pub(crate) fn restore_ref_pattern_types(&mut self, scope: RefPatternTypesScope) {
+        for (name, ty, was_str, st) in scope.saved {
+            match ty { Some(t) => { self.var_types.insert(name.clone(), t); } None => { self.var_types.remove(&name); } }
+            if was_str { self.string_vars.insert(name.clone()); } else { self.string_vars.remove(&name); }
+            match st { Some(s) => { self.var_struct_types.insert(name, s); } None => { self.var_struct_types.remove(&name); } }
+        }
+    }
+
+    /// An emitted subject read through a lock guard, a `RefCell` borrow or a counted handle:
+    /// borrowing from it would keep the guard alive across the arms (deadlock-prone) or
+    /// borrow a temporary — `ref_match_plan` is not applied to it.
+    pub(crate) fn subject_text_blocks_ref_match(s: &str) -> bool {
+        s.starts_with('&') || s.starts_with("Arc::") || s.starts_with("Rc::") || s.starts_with('{')
+            || s.starts_with('(') || s.starts_with('*')
+            || ["lock()", "borrow()", "borrow_mut()", "read()", "write()", ".get()", "unwrap"].iter().any(|k| s.contains(k))
+    }
+
+    /// Decide whether a payload-binding `match`/`if let` over a field or local can borrow its
+    /// subject (`match &self.shape { &Shape::Poly(ref pts) => .. }`) instead of cloning the
+    /// whole value. Returns the bindings to emit as `ref name` (the non-`Copy` ones — `Copy`
+    /// payloads keep binding by value, so arithmetic/comparisons on them are unchanged), or
+    /// `None` to keep the always-correct clone. Declines whenever borrowing could fail to
+    /// compile: a binding of unknown/indirected type, a mutated binding, a nested or boxed
+    /// sub-pattern, a whole-value binding, or an arm that could mutate (or move) the subject
+    /// while the borrow is alive.
+    pub(crate) fn ref_match_plan(
+        &self,
+        subject: &Expr,
+        arms: &[(&[Pattern], Option<&Expr>, &[Stmt], Option<&Expr>)],
+    ) -> Option<std::collections::HashSet<String>> {
+        let (base, field) = self.ref_match_root(subject)?;
+        fn shape_ok(p: &Pattern, top: bool) -> bool {
+            match p {
+                Pattern::Wildcard | Pattern::Lit(_) | Pattern::None => true,
+                Pattern::Bind(n) => !top || n == "_",
+                Pattern::Some(inner) => top && shape_ok(inner, true),
+                Pattern::Variant(_, fs) => top && fs.iter().all(|f| matches!(f, Pattern::Wildcard | Pattern::Lit(_) | Pattern::Bind(_))),
+                Pattern::Tuple(_) => false,
+            }
+        }
+        let inferred = self.ref_match_subject_enum(subject);
+        let subj_enum = inferred.as_deref().or(self.match_subject_enum.as_deref());
+        let mut refs = std::collections::HashSet::new();
+        for (pats, guard, stmts, body_expr) in arms {
+            let mut bound = Vec::new();
+            for p in pats.iter() {
+                if !shape_ok(p, true) { return None; }
+                Self::collect_pattern_bindings(p, &mut bound);
+            }
+            bound.retain(|b| b != "_");
+            let mut boxed = Vec::new();
+            let mut types: Vec<(String, Type)> = Vec::new();
+            for p in pats.iter() {
+                Self::collect_boxed_bindings(p, &self.enum_variant_field_types, &self.recursive_fields, subj_enum, &mut boxed);
+                Self::collect_pattern_var_types(p, &self.enum_variant_field_types, subj_enum, &mut types);
+            }
+            if !boxed.is_empty() { return None; }
+            let mut struct_map = std::collections::HashMap::new();
+            for b in &bound {
+                let ty = types.iter().find(|(n, _)| n == b).map(|(_, t)| t.without_mut())?;
+                if Self::is_copy_type(ty) { continue; }
+                match ty {
+                    Type::Str | Type::Array(_) | Type::Dict(..) | Type::Set(_) => {}
+                    Type::Named(n) if n == "string" => {}
+                    Type::Named(n) if self.is_known_user_type(n.as_str()) => {
+                        if self.struct_fields.contains_key(n.as_str()) {
+                            struct_map.insert(b.clone(), n.clone());
+                        }
+                    }
+                    _ => return None,
+                }
+                refs.insert(b.clone());
+            }
+            if !self.collect_mutated_bindings(&bound, &struct_map, false, stmts).is_empty() { return None; }
+            // A `req` method holds `&self`: nothing in the arm can mutate a self field.
+            if base == "self" && self.in_req_fn && self.in_struct_method { continue; }
+            // Anything in the arm that could mutate or move the subject's root while the
+            // borrow is alive: a method call on the root (`self.m()`, `s.m()`), an assignment
+            // through it, a bare use of the root (passed whole somewhere), or — for a self
+            // field — any mention of the matched field itself.
+            let touched = std::cell::Cell::new(false);
+            let bare_root = std::cell::Cell::new(0isize);
+            let mut on_expr = |e: &mut Expr| match &e.kind {
+                ExprKind::Var(v) if *v == base => bare_root.set(bare_root.get() + 1),
+                ExprKind::Var(v) if base == "self" && field.as_deref() == Some(v.as_str()) => touched.set(true),
+                ExprKind::Field(o, f) if matches!(&o.kind, ExprKind::Var(v) if *v == base) => {
+                    bare_root.set(bare_root.get() - 1);
+                    if field.as_deref() == Some(f.as_str()) && base == "self" { touched.set(true); }
+                }
+                ExprKind::MethodCall(o, _, _) if matches!(&o.kind, ExprKind::Var(v) if *v == base) => touched.set(true),
+                ExprKind::Assign(t, _) | ExprKind::QuestionAssign(t, _) => {
+                    let mut r = t.as_ref();
+                    loop {
+                        match &r.kind {
+                            ExprKind::Field(o, _) | ExprKind::Index(o, _) => r = o,
+                            _ => break,
+                        }
+                    }
+                    if matches!(&r.kind, ExprKind::Var(v) if *v == base) { touched.set(true); }
+                }
+                _ => {}
+            };
+            let mut on_stmt = |_: &mut Stmt| {};
+            let mut w = crate::ast_walk::Walker { expr: &mut on_expr, stmt: &mut on_stmt };
+            if let Some(g) = guard { w.expr(&mut (*g).clone()); }
+            if let Some(e) = body_expr { w.expr(&mut (*e).clone()); }
+            w.stmts(&mut stmts.to_vec());
+            if touched.get() || bare_root.get() > 0 { return None; }
+        }
+        Some(refs)
+    }
+
+    /// `pat` for a by-reference subject planned by `ref_match_plan`: `&Pattern` with the
+    /// non-`Copy` bindings in `refs` written `ref name`. A pattern binding nothing is left to
+    /// match ergonomics.
+    pub(crate) fn emit_ref_pattern(&self, pat: &Pattern, refs: &std::collections::HashSet<String>) -> String {
+        let mut bound = Vec::new();
+        Self::collect_pattern_bindings(pat, &mut bound);
+        if bound.iter().all(|b| b == "_") {
+            return self.emit_pattern(pat);
+        }
+        fn rewrite(p: &Pattern, refs: &std::collections::HashSet<String>) -> Pattern {
+            match p {
+                Pattern::Bind(n) if refs.contains(n) => Pattern::Bind(format!("ref {}", n)),
+                Pattern::Some(i) => Pattern::Some(Box::new(rewrite(i, refs))),
+                Pattern::Variant(n, fs) => Pattern::Variant(n.clone(), fs.iter().map(|f| rewrite(f, refs)).collect()),
+                other => other.clone(),
+            }
+        }
+        format!("&{}", self.emit_pattern(&rewrite(pat, refs)))
+    }
+
     /// True when any arm's guard or body mentions the variable `name`.
     fn match_arms_mention_var(arms: &[MatchArm], name: &str) -> bool {
         let found = std::cell::Cell::new(false);
@@ -1212,7 +1454,22 @@ impl Transpiler {
             || subj_raw.starts_with("Arc::")
             || subj_raw.starts_with("Rc::")
             || subj_raw.starts_with("{ let __g");
-        let subj_raw = if is_direct_field_access && !arms_bind_payload && !subject_is_exempt_special_form {
+        // A payload-binding match over a direct field or a local that would otherwise be
+        // cloned: borrow it instead when `ref_match_plan` proves it safe (`&Pat(ref x)`).
+        let ref_plan = if arms_bind_payload && !subject_is_exempt_special_form && !Self::subject_text_blocks_ref_match(&subj_raw) {
+            let arm_parts: Vec<(&[Pattern], Option<&Expr>, &[Stmt], Option<&Expr>)> = s.arms.iter().map(|a| match &a.body {
+                MatchBody::Block(b) => (a.patterns.as_slice(), a.guard.as_ref(), b.as_slice(), None),
+                MatchBody::Expr(e) => (a.patterns.as_slice(), a.guard.as_ref(), &[][..], Some(e)),
+            }).collect();
+            self.ref_match_plan(&s.subject, &arm_parts)
+        } else {
+            None
+        };
+        let field_ref_plan = if is_direct_field_access { ref_plan.clone() } else { None };
+        let subj_raw = if field_ref_plan.is_some() {
+            let bare = subj_raw.strip_suffix(".clone()").unwrap_or(subj_raw.as_str());
+            format!("&{}", bare)
+        } else if is_direct_field_access && !arms_bind_payload && !subject_is_exempt_special_form {
             // Strip any `.clone()` emit_expr already appended for the implicit bare-field
             // spelling (its own generic auto-clone, independent of match codegen) — the
             // borrow below makes it unnecessary.
@@ -1251,7 +1508,9 @@ impl Transpiler {
         let subj_is_optional = matches!(&subj_ty, Some(Type::Optional(_)))
             || if let ExprKind::Var(vname) = &s.subject.kind {
                 self.optional_vars.contains(vname.as_str())
-            } else { false };
+            } else { false }
+            // An optional struct field (`match cur:` / `match self.cur:` over `Tok? cur`).
+            || (is_direct_field_access && self.expr_produces_optional(&s.subject));
         let arms_for_emit: Option<Vec<MatchArm>> = if subj_is_optional {
             let has_variant_arm = s.arms.iter().any(|arm| arm.patterns.iter().any(|p| {
                 matches!(p, Pattern::Variant(_, _) | Pattern::Bind(_))
@@ -1263,6 +1522,7 @@ impl Transpiler {
                         Pattern::Lit(LitPattern::Nil) | Pattern::None => p.clone(),
                         Pattern::Wildcard => p.clone(),
                         Pattern::Bind(n) if n == "_" => p.clone(),
+                        Pattern::Variant(n, _) if matches!(n.as_str(), "Some" | "some" | "None" | "none") => p.clone(),
                         other => Pattern::Some(Box::new(other.clone())),
                     }).collect();
                     MatchArm { patterns: new_pats, guard: arm.guard.clone(), body: arm.body.clone(), line: arm.line, col: 0 }
@@ -1289,6 +1549,7 @@ impl Transpiler {
         // - there are non-wildcard binding arms that would partially move the subject.
         // This avoids E0382 "use of partially moved value" when the subject is also
         // used elsewhere after the match (e.g. as a return value in an else branch).
+        let mut local_ref_plan: Option<std::collections::HashSet<String>> = None;
         let subj = if let ExprKind::Var(vname) = &s.subject.kind {
             let is_optional_var = self.optional_vars.contains(vname.as_str());
             let has_binding_arm = arms_ref.iter().any(|arm| arm.patterns.iter().any(|p| {
@@ -1311,13 +1572,19 @@ impl Transpiler {
             let reused_later = has_binding_arm && subj == *vname
                 && !is_smart_ptr && !is_arc_str && self.is_reused_var(&s.subject);
             if (is_optional_var && has_binding_arm) || reused_in_arms || outer_in_loop || reused_later {
-                format!("{}.clone()", vname)
+                if ref_plan.is_some() && subj == *vname && !is_smart_ptr && !is_arc_str && !self.is_ref_binding(vname) {
+                    local_ref_plan = ref_plan.clone();
+                    format!("&{}", vname)
+                } else {
+                    format!("{}.clone()", vname)
+                }
             } else {
                 subj
             }
         } else {
             subj
         };
+        let ref_plan = field_ref_plan.or(local_ref_plan);
         // Bare `self` is always a reference in Rust (&Self/&mut Self) — matching it
         // triggers match ergonomics (implicit `ref`/`ref mut` binding mode), under which
         // an explicit `mut` binding modifier on a sub-pattern is a hard compile error
@@ -1337,7 +1604,7 @@ impl Transpiler {
         self.line(&format!("match {} {{", subj));
         self.indent += 1;
         for arm in arms_ref {
-            self.emit_match_arm(arm, use_value_body, subject_is_self, subject_is_ref);
+            self.emit_match_arm(arm, use_value_body, subject_is_self, subject_is_ref, ref_plan.as_ref());
         }
         self.indent -= 1;
         self.line("}");
@@ -1445,14 +1712,20 @@ impl Transpiler {
         }
     }
 
-    pub(crate) fn emit_match_arm(&mut self, arm: &MatchArm, use_value_body: bool, subject_is_self: bool, subject_is_ref: bool) {
+    pub(crate) fn emit_match_arm(&mut self, arm: &MatchArm, use_value_body: bool, subject_is_self: bool, subject_is_ref: bool, ref_plan: Option<&std::collections::HashSet<String>>) {
         // Collect bound variable names first so we can detect mutations in the arm body.
         let mut bound: Vec<String> = Vec::new();
         for p in &arm.patterns {
             Self::collect_pattern_bindings(p, &mut bound);
         }
         let mut newly_ref_bound: Vec<String> = Vec::new();
-        if subject_is_ref {
+        if let Some(refs) = ref_plan {
+            for b in bound.iter().filter(|b| refs.contains(*b)) {
+                if self.ref_bound_vars.insert(b.clone()) {
+                    newly_ref_bound.push(b.clone());
+                }
+            }
+        } else if subject_is_ref {
             for b in &bound {
                 if self.ref_bound_vars.insert(b.clone()) {
                     newly_ref_bound.push(b.clone());
@@ -1497,8 +1770,9 @@ impl Transpiler {
         let effective_pats: &[Pattern] = if all_nested.is_empty() { &arm.patterns } else { &rewritten_pats };
 
         // Emit patterns, promoting mutated bindings to `mut name`.
-        let pats: Vec<String> = effective_pats.iter().map(|p| {
-            self.emit_pattern_with_mut(p, &mutated)
+        let pats: Vec<String> = effective_pats.iter().map(|p| match ref_plan {
+            Some(refs) => self.emit_ref_pattern(p, refs),
+            None => self.emit_pattern_with_mut(p, &mutated),
         }).collect();
         let pat_s = pats.join(" | ");
         // Register all bound variables from this arm's patterns in known_local_vars so that
@@ -2177,4 +2451,11 @@ impl Transpiler {
         }
     }
 
+}
+
+/// What `register_ref_pattern_types` overwrote: per name, its previous `var_types` entry,
+/// `string_vars` membership and `var_struct_types` entry.
+#[derive(Default)]
+pub(crate) struct RefPatternTypesScope {
+    saved: Vec<(String, Option<Type>, bool, Option<String>)>,
 }

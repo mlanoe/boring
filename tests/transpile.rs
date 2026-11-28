@@ -1173,6 +1173,16 @@ transpile_test!(match_payload_clone);
 // own doc comment and tests/if_let_payload_clone.rs. Also registered in tests/run.rs.
 transpile_test!(if_let_payload_clone);
 
+// Payload-binding match/if let/while let over a field or reused local: borrowed instead
+// of cloned when `ref_match_plan` proves it safe (tests/match_ref_payload.rs checks the shape).
+transpile_test!(match_ref_payload);
+
+// Bare variant patterns over optional subjects (`if let`/`while let`/`match`) and `int_field += xs.len()`.
+transpile_test!(optional_variant_pattern);
+
+// `int` <- `uint`/`len()` in let, assignment and call arguments.
+transpile_test!(int_uint_coerce);
+
 // Follow-up to e0247ff ("assigning a plain value to a T? struct field misses Some()
 // wrap"): that fix's `target_field_ty` resolution (`emit_expr_assign` in
 // src/transpiler/emit_expr.rs) only ever consulted `struct_fields`, which exists solely
