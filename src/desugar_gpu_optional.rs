@@ -179,6 +179,7 @@ fn stmt_let(name: &str, ty: Option<Type>, value: Expr, line: usize, col: usize) 
         value: Some(value),
         is_lazy: false,
         is_resource: false,
+        attrs: Vec::new(),
         line,
         col,
     })

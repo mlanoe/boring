@@ -124,6 +124,8 @@ impl Transpiler {
                     let param_name = self.ecs_resource_info.get(n).map(|i| i.param_name.clone()).unwrap_or_else(|| format!("res_{}", camel_to_snake(n)));
                     return if is_type {
                         param_name
+                    } else if self.ecs_asset_handle_vars.contains(n.as_str()) {
+                        format!("{}.0.clone()", param_name)
                     } else {
                         format!("{}.0", param_name)
                     };
@@ -273,6 +275,12 @@ impl Transpiler {
                 self.emit_call(callee, args)
             }
             ExprKind::MethodCall(obj, method, args) => {
+                if self.in_ecs_query && matches!(&obj.kind, ExprKind::Var(n) if n == "Asset") && method == "add" && args.len() == 1 {
+                    let asset_ty = self.resolve_asset_add_type(&args[0].value);
+                    let param_name = format!("res_assets_{}", camel_to_snake(&asset_ty));
+                    let arg_s = self.emit_expr(&args[0].value);
+                    return format!("{}.add({})", param_name, arg_s);
+                }
                 if self.in_ecs_query && self.config.ecs_backend == EcsBackend::Boring {
                     if let Some(code) = self.try_emit_boring_ecs_method(obj, method, args) {
                         return code;
@@ -3558,6 +3566,21 @@ impl Transpiler {
     }
 
     fn emit_expr_assign_inner(&self, target: &Expr, value: &Expr) -> String {
+        if self.config.ecs_backend == EcsBackend::Boring && self.in_ecs_query {
+            if let ExprKind::Field(inner, field) = &target.kind {
+                if field == "pointee" {
+                    if let ExprKind::MethodCall(writer_obj, method_name, args) = &inner.kind {
+                        if method_name == "text" && args.len() == 2 {
+                            let w_s = self.emit_expr(writer_obj);
+                            let e_s = self.emit_expr(&args[0].value);
+                            let i_s = self.emit_expr(&args[1].value);
+                            let v_s = self.emit_expr(value);
+                            return format!("{w_s}.setText(&{e_s}, {i_s}, Arc::<str>::from({v_s}))");
+                        }
+                    }
+                }
+            }
+        }
         // `x = 1.5` on a fixed-point target: the literal takes the target's format.
         if let Some(fmt) = self.fixed_fmt_of_expr(target) {
             if let Some(lit) = self.emit_fixed_literal(value, &fmt) {
@@ -7718,91 +7741,32 @@ impl Transpiler {
                 ));
             }
         }
+        let is_child_spawner = matches!(&obj.kind, ExprKind::Var(n) if self.ecs_child_spawner_vars.borrow().iter().any(|v| v == n));
         if matches!(method, "with_children" | "withChildren") && args.len() == 1 {
+            if let ExprKind::Closure(params, _, cbody, _, _) = &args[0].value.kind {
+                let parent_e = self.emit_expr(obj);
+                let pvar = params.first().map(|p| p.name.clone()).unwrap_or_else(|| "parent".to_string());
+                self.ecs_child_spawner_vars.borrow_mut().push(pvar);
+                let body_code = match cbody {
+                    ClosureBody::Expr(e) => format!("{};", self.emit_expr(e)),
+                    ClosureBody::Block(stmts) => {
+                        let mut sub = self.make_sub();
+                        sub.fn_returns_void = true;
+                        for st in stmts {
+                            sub.emit_stmt(st, false);
+                        }
+                        sub.out
+                    }
+                };
+                self.ecs_child_spawner_vars.borrow_mut().pop();
+                return Some(format!(
+                    "{{ let __parent_e = {parent_e}.clone(); let mut __child_list: Vec<Entity> = __world.getComponent(&__parent_e, Arc::<str>::from(\"Children\")).and_then(|c| c.boring_as_any().downcast_ref::<Children>().cloned()).map(|ch| ch.entities).unwrap_or_default(); {body_code} __world.insertComponent(&__parent_e, Arc::<str>::from(\"Children\"), Arc::new(Children {{ entities: __child_list }}) as Arc<dyn Component>); }}"
+                ));
+            }
             return Some("()".to_string());
         }
-        if is_commands && method == "spawn" {
-            let mut stmts = Vec::new();
-            stmts.push("let __e = __world.spawnEmpty();".to_string());
-            let mut comp_exprs: Vec<&Expr> = Vec::new();
-            for a in args {
-                if let ExprKind::Tuple(items) = &a.value.kind {
-                    for it in items {
-                        comp_exprs.push(it);
-                    }
-                } else {
-                    comp_exprs.push(&a.value);
-                }
-            }
-            let mut inserted_comps = std::collections::HashSet::new();
-            for ce in comp_exprs {
-                if let Some(Type::Tuple(elem_tys)) = self.resolve_expr_type(ce) {
-                    let emitted = self.emit_expr(ce);
-                    stmts.push(format!("let __bundle = {emitted};"));
-                    for (idx, elem_ty) in elem_tys.iter().enumerate() {
-                        if let Some(cname) = elem_ty.name() {
-                            inserted_comps.insert(cname.to_string());
-                            stmts.push(format!(
-                                "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new(__bundle.{idx}) as Arc<dyn Component>));"
-                            ));
-                        }
-                    }
-                    continue;
-                }
-                let comp_name = match &ce.kind {
-                    ExprKind::Call(c, _) => match &c.kind {
-                        ExprKind::Var(n) => Some(n.clone()),
-                        ExprKind::Field(inner, _) => match &inner.kind {
-                            ExprKind::Var(n) => Some(n.clone()),
-                            _ => None,
-                        },
-                        _ => None,
-                    },
-                    ExprKind::MethodCall(obj, _, _) => match &obj.kind {
-                        ExprKind::Var(n) if n.chars().next().is_some_and(|c| c.is_uppercase()) => Some(n.clone()),
-                        _ => None,
-                    },
-                    _ => self.resolve_expr_type(ce).and_then(|t| t.name().map(|s| s.to_string())),
-                };
-                let emitted = self.emit_expr(ce);
-                if let Some(cname) = comp_name {
-                    inserted_comps.insert(cname.clone());
-                    stmts.push(format!(
-                        "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new({emitted}) as Arc<dyn Component>));"
-                    ));
-                }
-            }
-            // `@require(Transform, Collider)` on any spawned component's own declaration
-            // (checker-enforced to only ever sit on a `@component`, so every key here really
-            // is one): auto-insert each required component the bundle didn't already spawn,
-            // one pass per already-inserted name (a required type can itself require more —
-            // `required_queue` keeps following the chain instead of stopping one level deep).
-            let mut required_queue: Vec<String> = inserted_comps.iter().cloned().collect();
-            let mut seen_required = inserted_comps.clone();
-            while let Some(cname) = required_queue.pop() {
-                let Some(reqs) = self.component_requires.get(&cname).cloned() else { continue };
-                for req in reqs {
-                    if !seen_required.insert(req.clone()) {
-                        continue;
-                    }
-                    // Field-less (or unknown-shape) required component: a bare `{}` literal
-                    // always works. One with fields relies on the `new()` the struct emitter
-                    // auto-generates whenever every field has a default (emit_struct.rs) —
-                    // the same convention the two hardcoded cases this replaces already used
-                    // (`Transform::new()`, `Collider {}`).
-                    let ctor = if self.struct_fields.get(req.as_str()).is_none_or(|f| f.is_empty()) {
-                        format!("{req} {{}}")
-                    } else {
-                        format!("{req}::new()")
-                    };
-                    stmts.push(format!(
-                        "__world.insertComponent(&__e, Arc::<str>::from(\"{req}\"), (Arc::new({ctor}) as Arc<dyn Component>));"
-                    ));
-                    required_queue.push(req);
-                }
-            }
-            stmts.push("__e".to_string());
-            return Some(format!("{{ {} }}", stmts.join(" ")));
+        if (is_commands || is_child_spawner) && method == "spawn" {
+            return Some(self.emit_boring_spawn_block(args, is_child_spawner));
         }
         if method == "despawn" && args.is_empty() {
             if matches!(&obj.kind, ExprKind::Var(n) if n == "ecs") {
@@ -7816,6 +7780,128 @@ impl Transpiler {
             }
         }
         None
+    }
+
+    pub(crate) fn emit_boring_spawn_block(&self, args: &[Arg], is_child_spawner: bool) -> String {
+        let mut stmts = Vec::new();
+        stmts.push("let __e = __world.spawnEmpty();".to_string());
+        let mut comp_exprs: Vec<&Expr> = Vec::new();
+        let mut children_items: Option<&Vec<Expr>> = None;
+        for a in args {
+            if a.label.as_deref() == Some("children") {
+                if let ExprKind::Array(items) = &a.value.kind {
+                    children_items = Some(items);
+                }
+                continue;
+            }
+            if let ExprKind::Tuple(items) = &a.value.kind {
+                comp_exprs.extend(items.iter());
+            } else {
+                comp_exprs.push(&a.value);
+            }
+        }
+        let mut inserted_comps = std::collections::HashSet::new();
+        for ce in comp_exprs {
+            if let Some(Type::Tuple(elem_tys)) = self.resolve_expr_type(ce) {
+                let emitted = self.emit_expr(ce);
+                stmts.push(format!("let __bundle = {emitted};"));
+                for (idx, elem_ty) in elem_tys.iter().enumerate() {
+                    if let Some(cname) = elem_ty.name() {
+                        inserted_comps.insert(cname.to_string());
+                        stmts.push(format!(
+                            "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new(__bundle.{idx}) as Arc<dyn Component>));"
+                        ));
+                    }
+                }
+                continue;
+            }
+            fn root_method_receiver_type(this: &Transpiler, e: &Expr) -> Option<String> {
+                match &e.kind {
+                    ExprKind::Var(n) if n.chars().next().is_some_and(|c| c.is_uppercase()) => Some(n.clone()),
+                    ExprKind::MethodCall(inner, _, _) => root_method_receiver_type(this, inner),
+                    ExprKind::Call(c, _) => match &c.kind {
+                        ExprKind::Var(n) => Some(n.clone()),
+                        _ => None,
+                    },
+                    _ => this.resolve_expr_struct_type(e)
+                        .or_else(|| this.resolve_expr_type(e).and_then(|t| t.name().map(|s| s.to_string()))),
+                }
+            }
+            let comp_name = match &ce.kind {
+                ExprKind::Call(c, _) => match &c.kind {
+                    ExprKind::Var(n) => Some(n.clone()),
+                    ExprKind::Field(inner, _) => match &inner.kind {
+                        ExprKind::Var(n) => Some(n.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                ExprKind::MethodCall(obj, m, _) => match &obj.kind {
+                    ExprKind::Var(n) if n.chars().next().is_some_and(|c| c.is_uppercase()) => Some(n.clone()),
+                    ExprKind::Var(n) if m == "clone" => self.var_struct_types.get(n).cloned()
+                        .or_else(|| self.resolve_expr_struct_type(obj))
+                        .or_else(|| self.resolve_expr_type(obj).and_then(|t| t.name().map(|s| s.to_string()))),
+                    _ if m == "clone" => self.resolve_expr_struct_type(obj)
+                        .or_else(|| self.resolve_expr_type(obj).and_then(|t| t.name().map(|s| s.to_string()))),
+                    _ => root_method_receiver_type(self, obj)
+                        .or_else(|| self.resolve_expr_struct_type(ce))
+                        .or_else(|| self.resolve_expr_type(ce).and_then(|t| t.name().map(|s| s.to_string()))),
+                },
+                ExprKind::Var(n) => self.var_struct_types.get(n).cloned()
+                    .or_else(|| self.resolve_expr_struct_type(ce))
+                    .or_else(|| self.resolve_expr_type(ce).and_then(|t| t.name().map(|s| s.to_string()))),
+                _ => self.resolve_expr_struct_type(ce)
+                    .or_else(|| self.resolve_expr_type(ce).and_then(|t| t.name().map(|s| s.to_string()))),
+            };
+            let emitted = self.emit_expr(ce);
+            if let Some(cname) = comp_name {
+                inserted_comps.insert(cname.clone());
+                stmts.push(format!(
+                    "__world.insertComponent(&__e, Arc::<str>::from(\"{cname}\"), (Arc::new({emitted}) as Arc<dyn Component>));"
+                ));
+            }
+        }
+        let mut required_queue: Vec<String> = inserted_comps.iter().cloned().collect();
+        let mut seen_required = inserted_comps.clone();
+        while let Some(cname) = required_queue.pop() {
+            let Some(reqs) = self.component_requires.get(&cname).cloned() else { continue };
+            for req in reqs {
+                if !seen_required.insert(req.clone()) {
+                    continue;
+                }
+                let ctor = if self.enum_decls.contains_key(req.as_str()) {
+                    format!("{req}::default()")
+                } else if self.struct_fields.get(req.as_str()).is_none_or(|f| f.is_empty()) {
+                    format!("{req} {{}}")
+                } else {
+                    format!("{req}::new()")
+                };
+                stmts.push(format!(
+                    "__world.insertComponent(&__e, Arc::<str>::from(\"{req}\"), (Arc::new({ctor}) as Arc<dyn Component>));"
+                ));
+                required_queue.push(req);
+            }
+        }
+        if is_child_spawner {
+            stmts.push("__world.insertComponent(&__e, Arc::<str>::from(\"ChildOf\"), (Arc::new(ChildOf { parent: __parent_e.clone() }) as Arc<dyn Component>));".to_string());
+            stmts.push("__child_list.push(__e.clone());".to_string());
+        }
+        if let Some(items) = children_items {
+            if !items.is_empty() {
+                stmts.push("let mut __child_list: Vec<Entity> = Vec::new();".to_string());
+                for item in items {
+                    if let ExprKind::Call(_, child_args) = &item.kind {
+                        let child_block = self.emit_boring_spawn_block(child_args, false);
+                        stmts.push(format!("let __child_e = {child_block};"));
+                        stmts.push("__world.insertComponent(&__child_e, Arc::<str>::from(\"ChildOf\"), (Arc::new(ChildOf { parent: __e.clone() }) as Arc<dyn Component>));".to_string());
+                        stmts.push("__child_list.push(__child_e);".to_string());
+                    }
+                }
+                stmts.push("__world.insertComponent(&__e, Arc::<str>::from(\"Children\"), (Arc::new(Children { entities: __child_list }) as Arc<dyn Component>));".to_string());
+            }
+        }
+        stmts.push("__e".to_string());
+        format!("{{ {} }}", stmts.join(" "))
     }
 }
 

@@ -234,7 +234,7 @@ impl Transpiler {
             .iter()
             .filter(|p| !(self.config.ecs_backend == EcsBackend::Boring && matches!(p.as_str(), "Deref" | "DerefMut")))
             .cloned()
-            .partition(|p| self.is_known_derivable_trait(p));
+            .partition(|p| self.is_known_derivable_trait(p) || (self.config.ecs_backend == EcsBackend::Bevy && matches!(p.as_str(), "Event" | "Resource" | "Component" | "Deref" | "DerefMut")));
         // `Introspect` is neither a real `#[derive(...)]` macro nor a custom trait whose
         // methods the user wrote by hand — its `impl` body is synthesized directly from
         // `s.fields` (see `emit_introspect_struct_impl`), so it's pulled out of
@@ -327,14 +327,16 @@ impl Transpiler {
             // `..Default::default()`, so the struct needs `Default` too.
             let is_boring_ecs_handle = self.config.ecs_backend == EcsBackend::Boring
                 && !s.type_params.is_empty()
-                && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "ButtonInput" | "MessageReader");
+                && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "MeshMaterial3d" | "ButtonInput" | "MessageReader");
+            let all_fields_have_default = s.fields.iter().all(|f| f.default.is_some() || matches!(&f.ty, Type::Optional(_)));
             let needs_default = !is_boring_ecs_handle && (self.structs_needing_default.contains(&s.name)
                 || (self.config.ecs_backend == EcsBackend::Boring
+                    && all_fields_have_default
                     && (s.is_resource
                         || s.is_component
                         || s.protocols.iter().any(|p| p == "Resource" || p == "Component")
                         || s.name.starts_with("Handle_")
-                        || matches!(s.name.as_str(), "Vec2" | "Vec3" | "Color" | "Mesh" | "AudioSource" | "Quat"))));
+                        || matches!(s.name.as_str(), "Entity" | "Vec2" | "Vec3" | "Color" | "Mesh" | "AudioSource" | "Quat"))));
             // A function-typed field is an `Rc<RefCell<dyn FnMut..>>`/`Rc<dyn Fn..>` handle: `Clone`
             // works (shared handle), but `dyn FnMut` has no `Debug`/`PartialEq`/`Default`.
             let has_fn_field = s.fields.iter().any(|f| self.resolve_fn_field_type(&f.ty).is_some() || self.resolve_opt_fn_field_type(&f.ty).is_some() || self.resolve_fn_coll_field_type(&f.ty).is_some());
@@ -364,6 +366,7 @@ impl Transpiler {
                 // `Eq + Hash` too when every field supports them, so the struct can be a set
                 // element / dict key (`{Key}`, `{Key = V}` → `HashSet<Key>` / `HashMap<Key, V>`).
                 if names.iter().any(|n| n == "PartialEq")
+                    && !(self.config.ecs_backend == EcsBackend::Boring && s.name == "Assets")
                     && !s.fields.iter().any(|f| f.transient)
                     && !s.fields.iter().any(|f| self.field_is_lock_handle(&s.name, &f.name))
                     // managed single-thread `T'owned` is a `RefCell<T>`: `PartialEq` but no `Hash`.
@@ -398,7 +401,7 @@ impl Transpiler {
             derive_names.push("Resource".to_string());
         }
         if !has_derive && (s.is_resource || s.is_game) && !derive_names.iter().any(|d| d == "Default")
-            && !(self.config.ecs_backend == EcsBackend::Boring && !s.type_params.is_empty() && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "ButtonInput" | "MessageReader"))
+            && !(self.config.ecs_backend == EcsBackend::Boring && !s.type_params.is_empty() && matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "MeshMaterial3d" | "ButtonInput" | "MessageReader"))
         {
             derive_names.push("Default".to_string());
         }
@@ -536,6 +539,9 @@ impl Transpiler {
         if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
             let tp_name = &s.type_params[0];
             self.line(&format!("pub _phantom: std::marker::PhantomData<fn() -> {}>,", tp_name));
+            if s.name == "Assets" {
+                self.line(&format!("pub items: std::collections::HashMap<isize, {}>,", tp_name));
+            }
         }
 
         // Fields from init (no-body form)
@@ -644,6 +650,9 @@ impl Transpiler {
             }
             if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
                 self.line("_phantom: std::marker::PhantomData,");
+                if s.name == "Assets" {
+                    self.line("items: std::collections::HashMap::new(),");
+                }
             }
             self.indent -= 1;
             self.line("}");
@@ -668,6 +677,9 @@ impl Transpiler {
         let has_protocols = !s.protocols.is_empty();
         for f in &s.methods {
             if self.is_ecs_fn(f) { continue; }
+            if self.config.ecs_backend == EcsBackend::Boring && s.name == "Assets" && f.name == "add" {
+                continue;
+            }
             // Skip methods overridden by an ext block — the ext block's version takes precedence.
             let overridden = self.struct_ext_method_overrides
                 .contains(&format!("{}::{}", s.name, mangle_overload_name(&f.name, &f.params)));
@@ -689,8 +701,38 @@ impl Transpiler {
             self.emit_type_var_const(tc);
             self.blank();
         }
+        // `stdlib/ui.br`'s unrelated `view Image:` (a UI widget: `source`/`width`/`height`/
+        // `label`/`decorative` fields) lowers to an ordinary `Struct` before this point
+        // (`lower_view.rs` unconditionally clears `is_view` once lowered), so it reaches
+        // here indistinguishable from `stdlib/ecs.br`'s real ECS `Image` by name alone —
+        // matching on `s.name == "Image"` without this field-shape check hijacked the UI
+        // widget too (the hardcoded `newFill`/`new_fill` below referencing ECS-only
+        // `Extent3d`/`TextureDimension`/etc. and field names `width_px`/`height_px`/`data`
+        // that don't exist on the UI struct), breaking every `view_*` test as soon as
+        // Boring became the default ECS backend. `width_px` only exists on the real one.
+        let is_ecs_image = s.name == "Image" && s.fields.iter().any(|f| f.name == "width_px");
         for tm in &s.type_methods {
+            if self.config.ecs_backend == EcsBackend::Boring && is_ecs_image && matches!(tm.name.as_str(), "newFill" | "new_fill") {
+                continue;
+            }
             self.emit_type_method(tm, &s.name);
+            self.blank();
+        }
+        if self.config.ecs_backend == EcsBackend::Boring && is_ecs_image {
+            self.line("pub fn new_fill(size: Extent3d, _dimension: TextureDimension, pixel: impl AsRef<[u8]>, _format: TextureFormat, _asset_usage: RenderAssetUsages) -> Image {");
+            self.indent += 1;
+            self.line("let px = pixel.as_ref();");
+            self.line("let count = (size.width as usize) * (size.height as usize);");
+            self.line("let mut buf = Vec::with_capacity(count * px.len().max(4));");
+            self.line("for _ in 0..count { buf.extend_from_slice(px); }");
+            self.line("Image { width_px: size.width as isize, height_px: size.height as isize, data: Some(buf) }");
+            self.indent -= 1;
+            self.line("}");
+            self.line("pub fn newFill(size: Extent3d, dimension: TextureDimension, pixel: impl AsRef<[u8]>, format: TextureFormat, asset_usage: RenderAssetUsages) -> Image {");
+            self.indent += 1;
+            self.line("Self::new_fill(size, dimension, pixel, format, asset_usage)");
+            self.indent -= 1;
+            self.line("}");
             self.blank();
         }
 
@@ -702,8 +744,72 @@ impl Transpiler {
             }
         }
 
+        if self.config.ecs_backend == EcsBackend::Boring && s.name == "Assets" {
+            self.line("pub fn add<U: Into<T>>(&mut self, asset: U) -> Handle<T> {");
+            self.indent += 1;
+            self.line("let id = self.next_handle;");
+            self.line("self.next_handle += 1;");
+            self.line("self.items.insert(id, asset.into());");
+            self.line("Handle { id, _phantom: std::marker::PhantomData }");
+            self.indent -= 1;
+            self.line("}");
+            self.line("pub fn get(&self, handle: &Handle<T>) -> Option<&T> {");
+            self.indent += 1;
+            self.line("self.items.get(&handle.id)");
+            self.indent -= 1;
+            self.line("}");
+            self.line("pub fn get_mut(&mut self, handle: &Handle<T>) -> Option<&mut T> {");
+            self.indent += 1;
+            self.line("self.items.get_mut(&handle.id)");
+            self.indent -= 1;
+            self.line("}");
+            self.blank();
+        }
+        if self.config.ecs_backend == EcsBackend::Boring && s.name == "App" {
+            self.line("pub fn insert_resource<T: Resource + 'static>(&mut self, res: T) {");
+            self.indent += 1;
+            self.line("let full = std::any::type_name::<T>();");
+            self.line("let short = full.rsplit(\"::\").next().unwrap_or(full);");
+            self.line("let base = short.split('<').next().unwrap_or(short);");
+            self.line("self.world.insertResource(Arc::<str>::from(base), Arc::new(res) as Arc<dyn Resource>);");
+            self.indent -= 1;
+            self.line("}");
+            self.blank();
+        }
+
         self.indent -= 1;
         self.line("}");
+        if self.config.ecs_backend == EcsBackend::Boring && s.name == "ColorMaterial" {
+            self.blank();
+            self.line("impl From<Color> for ColorMaterial {");
+            self.indent += 1;
+            self.line("fn from(c: Color) -> Self { ColorMaterial { color: c } }");
+            self.indent -= 1;
+            self.line("}");
+        }
+        if self.config.ecs_backend == EcsBackend::Boring && s.name == "Mesh" {
+            self.blank();
+            self.line("impl From<Circle> for Mesh {");
+            self.indent += 1;
+            self.line("fn from(c: Circle) -> Self { Mesh { kind: 0, size_x: c.radius, size_y: c.radius, size_z: c.radius } }");
+            self.indent -= 1;
+            self.line("}");
+            self.line("impl From<Cuboid> for Mesh {");
+            self.indent += 1;
+            self.line("fn from(c: Cuboid) -> Self { Mesh { kind: 1, size_x: c.half_x * 2.0, size_y: c.half_y * 2.0, size_z: c.half_z * 2.0 } }");
+            self.indent -= 1;
+            self.line("}");
+            self.line("impl From<Sphere> for Mesh {");
+            self.indent += 1;
+            self.line("fn from(s: Sphere) -> Self { Mesh { kind: 0, size_x: s.radius, size_y: s.radius, size_z: s.radius } }");
+            self.indent -= 1;
+            self.line("}");
+            self.line("impl From<Plane3d> for Mesh {");
+            self.indent += 1;
+            self.line("fn from(_p: Plane3d) -> Self { Mesh { kind: 2, size_x: 1.0, size_y: 0.0, size_z: 1.0 } }");
+            self.indent -= 1;
+            self.line("}");
+        }
 
         // ECS methods declared inside the component/struct: emit as Bevy systems.
         for m in &s.methods {
@@ -863,7 +969,14 @@ impl Transpiler {
                 self.line(&format!("impl Resource for {} {{}}", s.name));
                 self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", s.name));
             }
-            if s.name == "Vec2" {
+            // Guarded on the real ECS `Vec2`'s own field *type* (`float32`), not just the
+            // name: a test/user program is free to declare its own unrelated `struct Vec2:`
+            // (e.g. `tests/cases/operators.br`'s own `float`-fielded one, exercising its own
+            // hand-written operator overloads) — matching on `s.name == "Vec2"` alone
+            // hijacked that one too (a hardcoded `f32` op-overload colliding with its real
+            // `f64` fields, E0277), the same `view Image:`/ECS-`Image` collision this file's
+            // `is_ecs_image` check above exists to avoid.
+            if s.name == "Vec2" && s.fields.iter().any(|f| f.name == "x" && matches!(f.ty, Type::Float32)) {
                 self.blank();
                 self.line("impl Vec2 { pub const ONE: Vec2 = Vec2 { x: 1.0, y: 1.0 }; }");
                 self.line("impl std::ops::Mul<f32> for Vec2 { type Output = Vec2; fn mul(self, rhs: f32) -> Vec2 { Vec2 { x: self.x * rhs, y: self.y * rhs } } }");
@@ -873,7 +986,12 @@ impl Transpiler {
             // `scratch-boring/boring/scratch.br`'s `commands.spawn((Transform.IDENTITY, ...))`).
             // Hardcoded the same way as `Vec2::ONE` just above: `rotation`/`scale` as
             // identity values, matching real Bevy's own `Transform::IDENTITY`.
-            if s.name == "Transform" {
+            // Same name-vs-shape collision as `Vec2`/`Image` above: a test program is free
+            // to declare its own unrelated `struct Transform:` (`tests/cases/default_rest.br`'s
+            // own `float x/y/scale; string label` one) -- guard on the real ECS Transform's
+            // own `translation` field so the hardcoded `Vec3`/`Quat`-typed const isn't
+            // injected into a same-named struct that has neither type in scope.
+            if s.name == "Transform" && s.fields.iter().any(|f| f.name == "translation") {
                 self.blank();
                 self.line("impl Transform { pub const IDENTITY: Transform = Transform { translation: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, rotation: Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, scale: Vec3 { x: 1.0, y: 1.0, z: 1.0 } }; }");
             }
@@ -883,17 +1001,16 @@ impl Transpiler {
             // }`; this stub has no `mode` field at all (no real audio engine exists to
             // honor "despawn on finish" anyway — see this file's own "Headless Audio
             // Config Stubs" comment), so it's just the same values `default()` gives.
-            if s.name == "PlaybackSettings" {
-                self.blank();
-                self.line("impl PlaybackSettings { pub const DESPAWN: PlaybackSettings = PlaybackSettings { volume: 1.0, speed: 1.0, spatial: false }; }");
+            if self.config.ecs_backend == EcsBackend::Boring && s.name == "PlaybackSettings" {
+                // DESPAWN is now declared as `pub type let` in stdlib/ecs.br
             }
-            if matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
+            if matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d" | "MeshMaterial3d" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
                 let tp = &s.type_params[0];
                 self.blank();
                 if s.name == "Handle" {
                     self.line(&format!("impl<{tp}> Default for Handle<{tp}> {{ fn default() -> Self {{ Handle {{ id: 0, _phantom: std::marker::PhantomData }} }} }}"));
                 } else if s.name == "Assets" {
-                    self.line(&format!("impl<{tp}> Default for Assets<{tp}> {{ fn default() -> Self {{ Assets {{ next_handle: 1, _phantom: std::marker::PhantomData }} }} }}"));
+                    self.line(&format!("impl<{tp}> Default for Assets<{tp}> {{ fn default() -> Self {{ Assets {{ next_handle: 1, items: std::collections::HashMap::new(), _phantom: std::marker::PhantomData }} }} }}"));
                 } else if s.name == "ButtonInput" {
                     // No `T: Debug` needed here (unlike the inherent `impl<T: Clone +
                     // Debug> ButtonInput<T>` block below, which does call `{key:?}`) —
@@ -901,7 +1018,9 @@ impl Transpiler {
                     // this one only ever constructs empty collections + PhantomData.
                     self.line(&format!("impl<{tp}> Default for ButtonInput<{tp}> {{ fn default() -> Self {{ ButtonInput {{ held: Default::default(), just_pressed: Default::default(), just_released: Default::default(), _phantom: std::marker::PhantomData }} }} }}"));
                 } else if s.name == "MessageReader" {
-                    self.line(&format!("impl<{tp}> Default for MessageReader<{tp}> {{ fn default() -> Self {{ MessageReader {{ _phantom: std::marker::PhantomData }} }} }}"));
+                    self.line(&format!("impl<{tp}> Default for MessageReader<{tp}> {{ fn default() -> Self {{ MessageReader {{ events: Vec::new(), _phantom: std::marker::PhantomData }} }} }}"));
+                } else if s.name == "MeshMaterial3d" {
+                    self.line(&format!("impl<{tp}> Default for MeshMaterial3d<{tp}> {{ fn default() -> Self {{ MeshMaterial3d {{ material: Handle::default() }} }} }}"));
                 } else {
                     self.line(&format!("impl<{tp}> Default for MeshMaterial2d<{tp}> {{ fn default() -> Self {{ MeshMaterial2d {{ material: Handle::default() }} }} }}"));
                 }
@@ -2686,7 +2805,7 @@ impl Transpiler {
         let (proto_derive_names, proto_impl_names): (Vec<String>, Vec<String>) = e.protocols
             .iter()
             .cloned()
-            .partition(|p| self.is_known_derivable_trait(p));
+            .partition(|p| self.is_known_derivable_trait(p) || (self.config.ecs_backend == EcsBackend::Bevy && matches!(p.as_str(), "Event" | "Resource" | "Component" | "Deref" | "DerefMut")));
         // Same "Introspect" carve-out as the struct path — see the comment at that
         // partition site (`emit_struct`) for why.
         let (has_introspect, proto_impl_names): (Vec<String>, Vec<String>) = proto_impl_names
@@ -3038,13 +3157,23 @@ impl Transpiler {
             }
         }
 
+        // Same name-vs-shape collision as `Vec2`/`Transform`/ECS-`Image` above: a test/user
+        // program is free to declare its own unrelated enum reusing one of these stdlib
+        // names (`tests/cases/optional_reuse_and_array_concat.br`'s own `enum Val: Text(string);
+        // Num(int); Nil`, no `Auto` variant at all) — guard each on the real stdlib enum's
+        // own distinguishing variant actually being present before injecting a `Default`
+        // impl that names it, or the hardcoded variant reference itself is a real E0599.
         if self.config.ecs_backend == EcsBackend::Boring && e.type_params.is_empty() {
-            if e.name == "FontSize" {
+            let has_variant = |name: &str| e.variants.iter().any(|v| v.name == name);
+            if e.name == "FontSize" && has_variant("Px") {
                 self.blank();
                 self.line("impl Default for FontSize { fn default() -> Self { FontSize::Px(0.0) } }");
-            } else if e.name == "Val" {
+            } else if e.name == "Val" && has_variant("Auto") {
                 self.blank();
                 self.line("impl Default for Val { fn default() -> Self { Val::Auto } }");
+            } else if e.name == "Volume" && has_variant("Linear") {
+                self.blank();
+                self.line("impl Default for Volume { fn default() -> Self { Volume::Linear(1.0) } }");
             }
         }
         if self.config.ecs_backend == EcsBackend::Boring && self.downcast_traits.contains("Resource") && is_unit_enum && e.type_params.is_empty() && !e.variants.is_empty() && e.name != "Schedule" {

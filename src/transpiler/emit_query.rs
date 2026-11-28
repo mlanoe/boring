@@ -38,6 +38,7 @@ struct AmbientUsage {
     has_entity: bool,
     resources: Vec<String>,
     mut_resources: Vec<String>,
+    asset_add_args: Vec<Expr>,
 }
 
 fn format_filter_clause(where_clause: &Option<QueryWhereClause>) -> Option<String> {
@@ -449,7 +450,10 @@ fn scan_ambient_usage(
                     }
                 }
             }
-            ExprKind::MethodCall(base, method, _args) => {
+            ExprKind::MethodCall(base, method, args) => {
+                if matches!(&base.kind, ExprKind::Var(n) if n == "Asset") && method == "add" && args.len() == 1 {
+                    usage.asset_add_args.push(args[0].value.clone());
+                }
                 if is_ecs_qualifier_obj(base) {
                     if method == "despawn" {
                         usage.has_commands = true;
@@ -561,11 +565,11 @@ impl Transpiler {
             Type::Named(name) => {
                 self.ecs_component_types.contains(name) || matches!(
                     name.as_str(),
-                    "Transform" | "GlobalTransform" | "Sprite" | "Visibility" | "InheritedVisibility" | "ViewVisibility" | "Camera" | "Camera2d" | "Text2d" | "Anchor"
+                    "Transform" | "GlobalTransform" | "Sprite" | "Visibility" | "InheritedVisibility" | "ViewVisibility" | "Camera" | "Camera2d" | "Camera3d" | "Text2d" | "Anchor" | "Mesh3d" | "PointLight" | "DirectionalLight"
                 )
             }
             Type::Generic(name, _) => {
-                matches!(name.as_str(), "Handle" | "MeshMaterial2d")
+                matches!(name.as_str(), "Handle" | "MeshMaterial2d" | "MeshMaterial3d")
             }
             _ => false,
         }
@@ -975,6 +979,14 @@ impl Transpiler {
             };
             if !explicit_resources.contains(&ty_name) && !explicit_resources.contains(&param_name) {
                 params_rust.push(format!("mut {}: ResMut<{}>", param_name, ty_name));
+            }
+        }
+        let mut seen_assets = std::collections::HashSet::new();
+        for arg in &usage.asset_add_args {
+            let asset_ty = self.resolve_asset_add_type(arg);
+            if seen_assets.insert(asset_ty.clone()) {
+                let param_name = format!("res_assets_{}", camel_to_snake(&asset_ty));
+                params_rust.push(format!("mut {}: ResMut<Assets<{}>>", param_name, asset_ty));
             }
         }
 
@@ -1660,6 +1672,7 @@ impl Transpiler {
                 continue;
             }
             let full_ty = self.emit_type(ty.without_mut());
+            let res_key = if full_ty == "ButtonInput<KeyCode>" { "ButtonInput" } else { full_ty.as_str() };
             let is_mut = p.mutable
                 || ty.grants_mut()
                 || usage.mut_resources.contains(&p.name)
@@ -1669,12 +1682,12 @@ impl Transpiler {
             self.var_struct_type.insert(p.name.clone(), ty_name.to_string());
             let mut_kw = if is_mut { "mut " } else { "" };
             self.line(&format!(
-                "let {mut_kw}{pname}: {full_ty} = __world.getResource(Arc::<str>::from(\"{full_ty}\")).and_then(|r| r.boring_as_any().downcast_ref::<{full_ty}>().cloned()).unwrap_or_default();",
+                "let {mut_kw}{pname}: {full_ty} = __world.getResource(Arc::<str>::from(\"{res_key}\")).and_then(|r| r.boring_as_any().downcast_ref::<{full_ty}>().cloned()).unwrap_or_default();",
                 pname = p.name
             ));
-            bound_res_names.insert(full_ty.clone());
+            bound_res_names.insert(res_key.to_string());
             if is_mut {
-                bound_res_types.push((p.name.clone(), full_ty, true));
+                bound_res_types.push((p.name.clone(), res_key.to_string(), true));
             }
         }
         for res_var in usage.resources.iter().chain(usage.mut_resources.iter()) {
@@ -1695,6 +1708,20 @@ impl Transpiler {
                 ));
                 bound_res_names.insert(rust_ty.clone());
                 if usage.mut_resources.contains(res_var) {
+                    bound_res_types.push((local_name, rust_ty, true));
+                }
+            }
+        }
+        let mut seen_assets = std::collections::HashSet::new();
+        for arg in &usage.asset_add_args {
+            let asset_ty = self.resolve_asset_add_type(arg);
+            if seen_assets.insert(asset_ty.clone()) {
+                let rust_ty = format!("Assets<{}>", asset_ty);
+                let local_name = format!("res_assets_{}", camel_to_snake(&asset_ty));
+                if !bound_res_types.iter().any(|(n, _, _)| n == &local_name) {
+                    self.line(&format!(
+                        "let mut {local_name}: {rust_ty} = __world.getResource(Arc::<str>::from(\"{rust_ty}\")).and_then(|r| r.boring_as_any().downcast_ref::<{rust_ty}>().cloned()).unwrap_or_default();",
+                    ));
                     bound_res_types.push((local_name, rust_ty, true));
                 }
             }

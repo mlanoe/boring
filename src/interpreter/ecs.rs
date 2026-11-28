@@ -24,6 +24,8 @@ pub(crate) const ECS_ENTITY_COMMANDS_TYPE: &str = "__BoringEcsEntityCommands";
 pub(crate) const ECS_NS_TYPE: &str = "__BoringEcsNs";
 /// Sentinel ObjectInner type_name for ambient `resource` namespace handle (`resource.score`).
 pub(crate) const ECS_RESOURCE_NS_TYPE: &str = "__BoringEcsResourceNs";
+/// Sentinel ObjectInner type_name for ambient `Asset` in ECS systems / startup entities.
+pub(crate) const ECS_ASSET_TYPE: &str = "__BoringEcsAsset";
 
 #[derive(Debug, Clone, Default)]
 pub struct EcsState {
@@ -312,7 +314,7 @@ pub(crate) fn program_uses_ecs_interp(program: &Program) -> bool {
             Item::Struct(s) => {
                 s.is_component || s.is_resource || s.is_game || s.methods.iter().any(fn_uses_ecs)
             }
-            Item::Let(l) => l.is_resource,
+            Item::Let(l) => l.is_resource || l.is_startup_entity() || l.is_asset_let(),
             Item::Fn(f) => fn_uses_ecs(f),
             Item::Use(u) => u.path.first().map(|s| s == "ecs").unwrap_or(false),
             Item::Mod(m) => items_use(&m.items),
@@ -423,6 +425,7 @@ impl Interpreter {
                 make_object("Assets".to_string(), vec![("next_handle".to_string(), Value::Int(1))]),
             );
         }
+        self.global.borrow_mut().define("Asset", make_object(ECS_ASSET_TYPE.to_string(), Vec::new()));
         for item in &program.items {
             match item {
                 Item::Struct(s) if s.is_component => {
@@ -707,6 +710,7 @@ impl Interpreter {
         e.mark_content_mutable("commands");
         e.define("ecs", make_object(ECS_NS_TYPE.to_string(), Vec::new()));
         e.define("resource", make_object(ECS_RESOURCE_NS_TYPE.to_string(), Vec::new()));
+        e.define("Asset", make_object(ECS_ASSET_TYPE.to_string(), Vec::new()));
         if let Some(t) = self.ecs.resources.get("Time") {
             e.define("time", t.clone());
         }
@@ -731,6 +735,31 @@ impl Interpreter {
                 ),
             );
         }
+    }
+
+    fn spawn_startup_entity_args(&mut self, args: &[Arg]) -> Result<Value, Signal> {
+        let mut comps = Vec::new();
+        let mut child_arg_lists: Vec<&[Arg]> = Vec::new();
+        for a in args {
+            if a.label.as_deref() == Some("children") {
+                if let ExprKind::Array(items) = &a.value.kind {
+                    for item in items {
+                        if let ExprKind::Call(_, child_args) = &item.kind {
+                            child_arg_lists.push(child_args);
+                        }
+                    }
+                }
+                continue;
+            }
+            let val = self.eval_expr(&a.value, Rc::clone(&self.global))?;
+            flatten_spawn_arg(val, &mut comps);
+        }
+        self.expand_required_components(&mut comps)?;
+        let parent_val = self.ecs.spawn_entity(comps);
+        for child_args in child_arg_lists {
+            let _ = self.spawn_startup_entity_args(child_args)?;
+        }
+        Ok(parent_val)
     }
 
     pub(crate) fn run_ecs_game_loop(&mut self, program: &Program) -> Result<(), RuntimeError> {
@@ -758,6 +787,7 @@ impl Interpreter {
                 make_object("Assets".to_string(), vec![("next_handle".to_string(), Value::Int(1))]),
             );
         }
+        self.global.borrow_mut().define("Asset", make_object(ECS_ASSET_TYPE.to_string(), Vec::new()));
         for item in &program.items {
             match item {
                 Item::Struct(s) => {
@@ -791,6 +821,38 @@ impl Interpreter {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(1);
+
+        let map_sig = |sig: Signal| -> RuntimeError {
+            match sig {
+                Signal::Error(e) => e,
+                other => RuntimeError::new(format!("unexpected signal in startup entity: {other:?}"), 0, 0, 0),
+            }
+        };
+        self.global.borrow_mut().define("Asset", make_object(ECS_ASSET_TYPE.to_string(), Vec::new()));
+        for item in &program.items {
+            if let Item::Let(l) = item {
+                if l.is_asset_let() {
+                    if let Some(val_expr) = &l.value {
+                        let val = self.eval_expr(val_expr, Rc::clone(&self.global)).map_err(&map_sig)?;
+                        self.global.borrow_mut().define(&l.name, val.clone());
+                        self.ecs.resources.insert(l.name.clone(), val);
+                        self.ecs.resource_var_names.insert(l.name.clone());
+                    }
+                }
+            }
+        }
+        for item in &program.items {
+            if let Item::Let(l) = item {
+                if l.is_startup_entity() {
+                    if let Some(Expr { kind: ExprKind::Call(_, args), .. }) = &l.value {
+                        let entity_val = self.spawn_startup_entity_args(args).map_err(&map_sig)?;
+                        self.global.borrow_mut().define(&l.name, entity_val.clone());
+                        self.ecs.resources.insert(l.name.clone(), entity_val);
+                        self.ecs.resource_var_names.insert(l.name.clone());
+                    }
+                }
+            }
+        }
 
         for (comp, f) in &startup {
             if self.system_state_matches(f) {
@@ -850,6 +912,7 @@ impl Interpreter {
 
         // Determine clear_color from @game resource if present
         let mut clear_argb: u32 = 0xFF181818;
+        self.global.borrow_mut().define("Asset", make_object(ECS_ASSET_TYPE.to_string(), Vec::new()));
         for item in &program.items {
             if let Item::Struct(s) = item {
                 if s.is_game {

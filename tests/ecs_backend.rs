@@ -95,15 +95,26 @@ fn build_switches_between_bevy_and_boring_ecs_backends() {
     let file = dir.join("game.br");
     std::fs::write(&file, NATIVE_ECS_PROGRAM).unwrap();
 
-    // Default (no option) -> Bevy
-    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+    // Default (no option) -> Boring
+    let default_out = Command::new(env!("CARGO_BIN_EXE_boring"))
         .current_dir(&dir)
         .args(["build", "--emit-rust", "game.br"])
         .output()
         .expect("failed to build with default backend");
+    assert!(default_out.status.success(), "stderr: {}", String::from_utf8_lossy(&default_out.stderr));
+    let default_rs = String::from_utf8_lossy(&default_out.stdout);
+    assert!(!default_rs.contains("use bevy::prelude::*;"), "unexpected bevy prelude in default output");
+    assert!(default_rs.contains("impl Component for Position"), "expected Boring Component impl in default output");
+
+    // Explicit `--ecs bevy` -> Bevy
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "bevy", "--emit-rust", "game.br"])
+        .output()
+        .expect("failed to build with --ecs bevy");
     assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
     let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
-    assert!(bevy_rs.contains("use bevy::prelude::*;"), "expected bevy prelude in default output");
+    assert!(bevy_rs.contains("use bevy::prelude::*;"), "expected bevy prelude with --ecs bevy");
     assert!(bevy_rs.contains("Component)]") || bevy_rs.contains("Component,"), "expected Bevy Component derive");
 
     // `--ecs boring` -> Boring ECS
@@ -1526,6 +1537,237 @@ def tick(ButtonInput<MouseButton> mouse_buttons, mut ClickCount clicks):
     assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
     let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
     assert!(bevy_rs.contains("check_mouse(mouse_buttons.clone(), &mut clicks)"), "expected &mut clicks in bevy output:\n{bevy_rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn schedule_startup_let_entity_compiles_and_runs_under_ecs_backends() {
+    const PROGRAM: &str = r#"
+@component
+data Position:
+    var float x = 0.0
+    var float y = 0.0
+
+    @schedule(Update)
+    def movement(Velocity vel):
+        self.x += vel.dx * time.delta
+        self.y += vel.dy * time.delta
+
+@component
+data Velocity:
+    float dx = 0.0
+    float dy = 0.0
+
+@component
+data Player:
+    pass
+
+@game
+data StartupEntityGame:
+    string title = "StartupEntityGame"
+
+@schedule(Startup)
+let player = Entity(Player(), Position(x = 1.0, y = 2.0), Velocity(dx = 10.0, dy = 20.0))
+
+@schedule(PostUpdate)
+def report():
+    let p = query single (Position) where Player
+    print("pos=({p.x:.1}, {p.y:.1}) id={player.id}")
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_startup_entity_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    // 1. Boring ECS backend (`--ecs boring --emit-rust`)
+    let boring_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs boring --emit-rust");
+    assert!(boring_out.status.success(), "stderr: {}", String::from_utf8_lossy(&boring_out.stderr));
+    let boring_rs = String::from_utf8_lossy(&boring_out.stdout);
+    assert!(boring_rs.contains("pub struct Res_player(pub Entity);"), "expected Res_player resource in boring output:\n{boring_rs}");
+    assert!(boring_rs.contains("pub fn __boring_spawn_startup_entities(__world: &mut World)"), "expected __boring_spawn_startup_entities in boring output:\n{boring_rs}");
+    assert!(boring_rs.contains("res_player.0"), "expected player binding to resolve to res_player.0 in boring output:\n{boring_rs}");
+
+    // 2. Bevy ECS backend (`--ecs bevy --emit-rust`)
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "bevy", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs bevy --emit-rust");
+    assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
+    let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
+    assert!(bevy_rs.contains("pub struct Res_player(pub Entity);"), "expected Res_player resource:\n{bevy_rs}");
+    assert!(bevy_rs.contains("pub fn __boring_spawn_startup_entities("), "expected __boring_spawn_startup_entities:\n{bevy_rs}");
+    assert!(bevy_rs.contains("app.add_systems(PreStartup, __boring_spawn_startup_entities);"), "expected PreStartup registration:\n{bevy_rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn schedule_update_on_let_entity_is_rejected() {
+    const BAD_PROGRAM: &str = r#"
+@component
+data Position:
+    float x = 0.0
+
+@game
+data BadGame:
+    string title = "BadGame"
+
+@schedule(Update)
+let player = Entity(Position(x = 0.0))
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_bad_sched_let_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, BAD_PROGRAM).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to invoke boring");
+    assert!(!out.status.success(), "expected @schedule(Update) on let to fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("only supports `Startup`"), "unexpected stderr: {stderr}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn schedule_startup_entity_trailing_children_block_emits_for_both_backends() {
+    const PROGRAM: &str = r#"
+@component
+data RootTag:
+    pass
+
+@component
+data ChildTag:
+    int slot = 0
+
+@game
+data HierarchyGame:
+    string title = "HierarchyGame"
+
+@schedule(Startup)
+let ui_root = Entity(RootTag()):
+    Entity(ChildTag(slot = 1))
+    Entity(ChildTag(slot = 2))
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_entity_children_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    // 1. Bevy ECS backend (`--ecs bevy --emit-rust`)
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "bevy", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs bevy --emit-rust");
+    assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
+    let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
+    assert!(bevy_rs.contains("children!["), "expected children![...] in bevy output:\n{bevy_rs}");
+
+    // 2. Boring ECS backend (`--ecs boring --emit-rust`)
+    let boring_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs boring --emit-rust");
+    assert!(boring_out.status.success(), "stderr: {}", String::from_utf8_lossy(&boring_out.stderr));
+    let boring_rs = String::from_utf8_lossy(&boring_out.stdout);
+    assert!(boring_rs.contains("ChildOf"), "expected ChildOf in boring output:\n{boring_rs}");
+    assert!(boring_rs.contains("Children"), "expected Children in boring output:\n{boring_rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn asset_add_ambient_injection_works_in_both_backends() {
+    const PROGRAM: &str = r#"
+@game
+data AssetGame:
+    string title = "AssetGame"
+
+@schedule(Startup)
+let ground = Entity(
+    Mesh3d(Asset.add(Plane3d.default().mesh().size(10.0, 10.0))),
+    MeshMaterial3d(Asset.add(StandardMaterial(base_color = Color.srgb(0.2, 0.3, 0.4), _))))
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_asset_add_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    // 1. Bevy ECS backend (`--ecs bevy --emit-rust`)
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "bevy", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs bevy --emit-rust");
+    assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
+    let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
+    assert!(bevy_rs.contains("ResMut<Assets<Mesh>>"), "expected ResMut<Assets<Mesh>> in bevy output:\n{bevy_rs}");
+    assert!(bevy_rs.contains("ResMut<Assets<StandardMaterial>>"), "expected ResMut<Assets<StandardMaterial>> in bevy output:\n{bevy_rs}");
+    assert!(bevy_rs.contains("res_assets_mesh.add("), "expected res_assets_mesh.add(...) in bevy output:\n{bevy_rs}");
+    assert!(bevy_rs.contains("res_assets_standard_material.add("), "expected res_assets_standard_material.add(...) in bevy output:\n{bevy_rs}");
+
+    // 2. Boring ECS backend (`--ecs boring --emit-rust`)
+    let boring_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs boring --emit-rust");
+    assert!(boring_out.status.success(), "stderr: {}", String::from_utf8_lossy(&boring_out.stderr));
+    let boring_rs = String::from_utf8_lossy(&boring_out.stdout);
+    assert!(boring_rs.contains("Assets<Mesh>"), "expected Assets<Mesh> in boring output:\n{boring_rs}");
+    assert!(boring_rs.contains("Assets<StandardMaterial>"), "expected Assets<StandardMaterial> in boring output:\n{boring_rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn module_level_asset_add_shared_without_explicit_clone() {
+    const PROGRAM: &str = r#"
+@game
+data SharedAssetGame:
+    string title = "SharedAssetGame"
+
+let sphere_mesh = Asset.add(Sphere(0.45))
+
+@schedule(Startup)
+let a = Entity(Mesh3d(sphere_mesh), Transform.from_xyz(1.0, 0.0, 0.0))
+
+@schedule(Startup)
+let b = Entity(Mesh3d(sphere_mesh), Transform.from_xyz(-1.0, 0.0, 0.0))
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_shared_asset_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    // 1. Bevy ECS backend (`--ecs bevy --emit-rust`)
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "bevy", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs bevy --emit-rust");
+    assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
+    let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
+    assert!(bevy_rs.contains("pub struct Res_sphere_mesh(pub Handle<Mesh>);"), "expected Res_sphere_mesh in bevy output:\n{bevy_rs}");
+    assert!(bevy_rs.contains("res_sphere_mesh.0.clone()"), "expected auto-cloned res_sphere_mesh.0.clone() in bevy output:\n{bevy_rs}");
+
+    // 2. Boring ECS backend (`--ecs boring --emit-rust`)
+    let boring_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs boring --emit-rust");
+    assert!(boring_out.status.success(), "stderr: {}", String::from_utf8_lossy(&boring_out.stderr));
+    let boring_rs = String::from_utf8_lossy(&boring_out.stdout);
+    assert!(boring_rs.contains("pub struct Res_sphere_mesh(pub Handle<Mesh>);"), "expected Res_sphere_mesh in boring output:\n{boring_rs}");
+    assert!(boring_rs.contains("res_sphere_mesh.0.clone()"), "expected auto-cloned res_sphere_mesh.0.clone() in boring output:\n{boring_rs}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -89,10 +89,10 @@ pub enum ThreadingMode {
 /// target Bevy (`bevy_ecs`) or Boring's own pure-Boring ECS (`boring.ecs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EcsBackend {
-    /// Default: emit `bevy_ecs` / `bevy` Rust code.
-    #[default]
+    /// Legacy: emit `bevy_ecs` / `bevy` Rust code.
     Bevy,
-    /// In-house Boring ECS implementation (`stdlib/ecs.br`), which also runs in the interpreter.
+    /// Default: in-house Boring ECS implementation (`stdlib/ecs.br`), which also runs in the interpreter.
+    #[default]
     Boring,
 }
 
@@ -230,7 +230,7 @@ impl Default for TranspileConfig {
         Self {
             mode: TranspileMode::Strict,
             threading: ThreadingMode::Multi,
-            ecs_backend: EcsBackend::Bevy,
+            ecs_backend: EcsBackend::Boring,
             ecs_window: false,
             inline_auto_bytes: 256,
             instrument: false,
@@ -763,6 +763,7 @@ struct Transpiler {
     pub(crate) config: TranspileConfig,
     pub(crate) out: String,
     pub(crate) errors: std::cell::RefCell<Vec<TranspileError>>,
+    pub(crate) ecs_child_spawner_vars: std::cell::RefCell<Vec<String>>,
     /// List literals bound to a hidden `let __extN` ahead of the current statement, keyed by the
     /// literal's source position — see `hoist_external_borrowed_arrays`. `emit_expr` consults it.
     pub(crate) hoisted_ext_arrays: std::cell::RefCell<std::collections::HashMap<(usize, usize), String>>,
@@ -834,6 +835,7 @@ struct Transpiler {
     pub(crate) ecs_fetch_entity_override: std::cell::RefCell<Option<String>>,
     /// Variables declared with `@resource` or resource types.
     pub(crate) ecs_resource_vars: std::collections::HashSet<String>,
+    pub(crate) ecs_asset_handle_vars: std::collections::HashSet<String>,
     /// Resource information (type name, param name, is_type) keyed by alias.
     pub(crate) ecs_resource_info: std::collections::HashMap<String, ResourceInfo>,
     /// Mutating method names for resource types.
@@ -2008,6 +2010,7 @@ impl Transpiler {
             config,
             out: String::new(),
             errors: std::cell::RefCell::new(Vec::new()),
+            ecs_child_spawner_vars: std::cell::RefCell::new(Vec::new()),
             hoisted_ext_arrays: Default::default(),
             actor_elem_lits: Default::default(),
             declared_lock_lits: Default::default(),
@@ -2030,6 +2033,7 @@ impl Transpiler {
             ecs_query_throws: false,
             ecs_fetch_entity_override: std::cell::RefCell::new(None),
             ecs_resource_vars: std::collections::HashSet::new(),
+            ecs_asset_handle_vars: std::collections::HashSet::new(),
             ecs_resource_info: std::collections::HashMap::new(),
             ecs_resource_mutating_methods: std::collections::HashSet::new(),
             fns_needing_ecs_context: std::collections::HashSet::new(),
@@ -2510,6 +2514,45 @@ impl Transpiler {
             Type::Mut(inner) | Type::Optional(inner) => self.is_resource_type(inner),
             _ => false,
         }
+    }
+
+    pub(crate) fn resolve_asset_add_type(&self, expr: &Expr) -> String {
+        fn map_name(name: &str) -> String {
+            match name {
+                "Circle" | "Cuboid" | "Sphere" | "Plane3d" | "PlaneMeshBuilder" | "Mesh" => "Mesh".to_string(),
+                "Color" | "ColorMaterial" => "ColorMaterial".to_string(),
+                "StandardMaterial" => "StandardMaterial".to_string(),
+                "Image" => "Image".to_string(),
+                "AudioSource" => "AudioSource".to_string(),
+                other => other.to_string(),
+            }
+        }
+        if let Some(ty) = self.resolve_expr_type(expr) {
+            if let Some(name) = ty.name() {
+                return map_name(name);
+            }
+        }
+        fn fallback_name(e: &Expr) -> Option<String> {
+            match &e.kind {
+                ExprKind::Call(callee, _) => match &callee.kind {
+                    ExprKind::Var(n) => Some(map_name(n)),
+                    ExprKind::Field(base, _) => fallback_name(base),
+                    _ => None,
+                },
+                ExprKind::MethodCall(recv, method, _) => {
+                    if matches!(method.as_str(), "mesh" | "size") {
+                        Some("Mesh".to_string())
+                    } else {
+                        fallback_name(recv)
+                    }
+                }
+                ExprKind::Field(base, _) => fallback_name(base),
+                ExprKind::Var(v) if v.to_ascii_uppercase().contains("COLOR") => Some("ColorMaterial".to_string()),
+                ExprKind::Var(v) if v.chars().next().is_some_and(|c| c.is_uppercase()) && !v.chars().all(|c| c.is_uppercase() || c == '_' || c.is_ascii_digit()) => Some(map_name(v)),
+                _ => None,
+            }
+        }
+        fallback_name(expr).unwrap_or_else(|| "Mesh".to_string())
     }
 
     pub(crate) fn is_bevy_system_fn(&self, f: &crate::ast::FnDecl) -> bool {
@@ -3640,7 +3683,7 @@ impl Transpiler {
                 Item::Stmt(_) if screen_setup => setup_items.push(item),
                 Item::Stmt(_) if host_owns_top_level => {}
                 Item::Stmt(_) => stmts.push(item),
-                Item::Let(s) if s.is_resource => {
+                Item::Let(s) if s.is_resource || s.is_startup_entity() || s.is_asset_let() => {
                     self.emit_item(item);
                     self.blank();
                 }
@@ -4418,6 +4461,8 @@ impl Transpiler {
     const KNOWN_EXTERNAL_TUPLE_STRUCTS: &[&str] = &[
         "Mesh2d",
         "MeshMaterial2d",
+        "Mesh3d",
+        "MeshMaterial3d",
         "TextColor",
         "TextBackgroundColor",
         "StrikethroughColor",
@@ -5650,8 +5695,12 @@ impl Transpiler {
                         self.ecs_component_types.insert(e.name.clone());
                     }
                 }
-                Item::Let(l) if l.is_resource => {
+                Item::Let(l) if l.is_resource || l.is_startup_entity() => {
                     self.register_resource_var(&l.name);
+                }
+                Item::Let(l) if l.is_asset_let() => {
+                    self.register_resource_var(&l.name);
+                    self.ecs_asset_handle_vars.insert(l.name.clone());
                 }
                 _ => {}
             }
@@ -6075,6 +6124,19 @@ impl Transpiler {
                 Item::Ext(x) => for m in &x.methods {
                     collect_const_let_usage(&const_let_candidates, &m.params, &m.body, &mut self.global_lets_used_elsewhere);
                 },
+                Item::Let(l) if l.is_startup_entity() || l.is_asset_let() => {
+                    if let Some(val_expr) = &l.value {
+                        let mut on_expr = |e: &mut Expr| {
+                            if let ExprKind::Var(v) = &e.kind {
+                                if const_let_candidates.contains(v) {
+                                    self.global_lets_used_elsewhere.insert(v.clone());
+                                }
+                            }
+                        };
+                        let mut on_stmt = |_s: &mut Stmt| {};
+                        crate::ast_walk::Walker { expr: &mut on_expr, stmt: &mut on_stmt }.expr(&mut val_expr.clone());
+                    }
+                }
                 _ => {}
             }
         }
@@ -6452,7 +6514,7 @@ fn program_uses_ecs(program: &Program) -> bool {
     fn items_use(items: &[Item]) -> bool {
         items.iter().any(|item| match item {
             Item::Struct(s) => s.is_component || s.is_resource || s.is_game || s.methods.iter().any(is_ecs_fn_decl),
-            Item::Let(l) => l.is_resource,
+            Item::Let(l) => l.is_resource || l.is_startup_entity() || l.is_asset_let(),
             Item::Fn(f) => is_ecs_fn_decl(f),
             Item::Use(u) => u.path.first().map(|s| s == "ecs").unwrap_or(false),
             Item::Mod(m)    => items_use(&m.items),

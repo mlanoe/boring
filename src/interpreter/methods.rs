@@ -21,6 +21,9 @@ impl Interpreter {
                 if let Some(res) = self.handle_ecs_entity_commands_method(eid, method, &args) {
                     return res;
                 }
+            } else if ty == crate::interpreter::ecs::ECS_ASSET_TYPE && method == "add" && args.len() == 1 {
+                let id = self.ecs.resources.len() as i64 + 1;
+                return Ok(make_object("Handle".to_string(), vec![("id".to_string(), Value::Int(id))]));
             } else if ty == crate::interpreter::ecs::ECS_NS_TYPE && method == "despawn" && args.is_empty() {
                 if let Some((id, _)) = self.ecs.current_entity {
                     self.ecs.queue_despawn(id.max(0) as usize);

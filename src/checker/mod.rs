@@ -1362,7 +1362,16 @@ impl Checker {
 
     fn check_item(&mut self, item: &Item) {
         match item {
-            Item::Let(s)    => self.check_let_stmt(s),
+            Item::Let(s)    => {
+                if s.is_asset_let() && (!matches!(s.binding, BindingKind::Let) || s.var_mut) {
+                    self.error(
+                        "module-level `Asset.add(...)` declaration must use `let`, not `var` or `mut`".to_string(),
+                        s.line,
+                        s.col,
+                    );
+                }
+                self.check_let_stmt(s);
+            }
             Item::Fn(f)     => { self.check_di_provider_attrs(f); self.check_api_fn(f); self.check_fn(f); }
             Item::Struct(s) => { self.check_api_struct(s); self.check_struct(s) }
             Item::Enum(e)   => { self.check_api_enum(e); self.check_enum(e) }
@@ -2740,7 +2749,112 @@ impl Checker {
         }
     }
 
+    fn check_entity_spawn_args(&mut self, args: &[Arg]) {
+        for a in args {
+            if a.label.as_deref() == Some("children") {
+                if let ExprKind::Array(items) = &a.value.kind {
+                    for item in items {
+                        match &item.kind {
+                            ExprKind::Call(callee, child_args)
+                                if matches!(&callee.kind, ExprKind::Var(n) if n == "Entity") =>
+                            {
+                                self.check_entity_spawn_args(child_args);
+                            }
+                            _ => {
+                                self.error(
+                                    "children of `Entity(...)` must be `Entity(...)` expressions".to_string(),
+                                    item.line,
+                                    item.col,
+                                );
+                                self.check_expr(item);
+                            }
+                        }
+                    }
+                } else {
+                    self.error(
+                        "`children` of `Entity(...)` must be a list of `Entity(...)` expressions".to_string(),
+                        a.value.line,
+                        a.value.col,
+                    );
+                }
+            } else {
+                self.check_expr(&a.value);
+            }
+        }
+    }
+
+    fn check_scheduled_entity_let(&mut self, s: &LetStmt) -> bool {
+        if !s.has_schedule_attr() {
+            return false;
+        }
+        let has_non_startup = s.attrs.iter().any(|a| {
+            matches!(
+                a.name.to_ascii_lowercase().as_str(),
+                "update" | "fixedupdate" | "fixed_update" | "postupdate" | "post_update" | "render"
+            ) || (a.name.eq_ignore_ascii_case("schedule")
+                && (a.args.is_empty() || a.args.iter().any(|x| !x.eq_ignore_ascii_case("startup"))))
+        });
+        if has_non_startup || !s.is_startup_entity() {
+            self.error(
+                "`@schedule(...)` on a `let` binding only supports `Startup` (recurring schedules like `Update` or `FixedUpdate` are not allowed)".to_string(),
+                s.line,
+                s.col,
+            );
+        }
+        if !matches!(s.binding, BindingKind::Let) || s.var_mut {
+            self.error(
+                "`@schedule(Startup)` entity declarations must use `let`, not `var` or `mut`".to_string(),
+                s.line,
+                s.col,
+            );
+        }
+        if let Some(ty) = &s.ty {
+            if ty.name() != Some("Entity") {
+                self.error(
+                    "`@schedule(Startup)` entity binding must have type `Entity`".to_string(),
+                    s.line,
+                    s.col,
+                );
+            }
+        }
+        let is_entity_call = match &s.value {
+            Some(v) => match &v.kind {
+                ExprKind::Call(callee, args) => {
+                    if matches!(&callee.kind, ExprKind::Var(n) if n == "Entity") {
+                        self.check_entity_spawn_args(args);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            None => false,
+        };
+        if !is_entity_call {
+            self.error(
+                "`@schedule(Startup)` on a `let` binding requires an `Entity(...)` initializer".to_string(),
+                s.line,
+                s.col,
+            );
+            if let Some(v) = &s.value {
+                self.check_expr(v);
+            }
+        }
+        self.define_let(
+            &s.name,
+            BindingKind::Let,
+            false,
+            Some(Type::Named("Entity".to_string())),
+            None,
+        );
+        true
+    }
+
     fn check_let_stmt(&mut self, s: &LetStmt) {
+        if self.check_scheduled_entity_let(s) {
+            return;
+        }
         self.check_static_provenance(&s.ty, s.value.as_ref(), s.line, s.col);
         self.check_mut_constraints(&s.binding, s.var_mut, &s.ty, &s.value, s.line, s.col);
         self.check_set_mut_constraint(&s.ty, s.line, s.col);
@@ -3295,6 +3409,22 @@ impl Checker {
                 }
             }
             ExprKind::MethodCall(recv, method, args) | ExprKind::OptionalMethodCall(recv, method, args) => {
+                if matches!(&expr.kind, ExprKind::MethodCall(..))
+                    && matches!(&recv.kind, ExprKind::Var(n) if n == "Asset")
+                    && method == "add"
+                {
+                    if args.len() != 1 {
+                        self.error(
+                            "`Asset.add(...)` expects exactly 1 argument".to_string(),
+                            expr.line,
+                            expr.col,
+                        );
+                    }
+                    for a in args {
+                        self.check_expr(&a.value);
+                    }
+                    return;
+                }
                 self.check_removed_device_enumeration(recv, expr.line, expr.col);
                 self.check_expr(recv);
                 for a in args { self.check_expr(&a.value); }

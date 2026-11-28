@@ -435,6 +435,7 @@ fn stmt_let(binding: BindingKind, name: &str, ty: Type, value: Expr, line: usize
         value: Some(value),
         is_lazy: false,
         is_resource: false,
+        attrs: Vec::new(),
         line,
         col,
     })

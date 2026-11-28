@@ -57,6 +57,58 @@ impl Transpiler {
             Item::Mod(m)    => self.emit_mod(m),
             Item::Alias(a)  => self.emit_alias(a),
             Item::Let(s)    => {
+                if s.is_startup_entity() {
+                    let struct_name = format!("Res_{}", s.name);
+                    if self.config.ecs_backend == EcsBackend::Bevy {
+                        self.line("#[derive(bevy::prelude::Resource, Debug, Clone, Copy, PartialEq, Eq)]");
+                        self.line(&format!("pub struct {}(pub Entity);", struct_name));
+                        self.line(&format!("impl Default for {} {{", struct_name));
+                        self.indent += 1;
+                        self.line(&format!("fn default() -> Self {{ {}(Entity::PLACEHOLDER) }}", struct_name));
+                        self.indent -= 1;
+                        self.line("}");
+                    } else {
+                        self.line("#[derive(Debug, Clone, PartialEq)]");
+                        self.line(&format!("pub struct {}(pub Entity);", struct_name));
+                        self.line(&format!("impl Resource for {} {{}}", struct_name));
+                        self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", struct_name));
+                        self.line(&format!("impl Default for {} {{", struct_name));
+                        self.indent += 1;
+                        self.line(&format!("fn default() -> Self {{ {}(Entity::default()) }}", struct_name));
+                        self.indent -= 1;
+                        self.line("}");
+                    }
+                    return;
+                }
+                if s.is_asset_let() {
+                    let asset_ty = match &s.value {
+                        Some(Expr { kind: ExprKind::MethodCall(_, _, args), .. }) if args.len() == 1 => {
+                            self.resolve_asset_add_type(&args[0].value)
+                        }
+                        _ => "Mesh".to_string(),
+                    };
+                    let struct_name = format!("Res_{}", s.name);
+                    if self.config.ecs_backend == EcsBackend::Bevy {
+                        self.line("#[derive(bevy::prelude::Resource, Debug, Clone, PartialEq, Eq)]");
+                        self.line(&format!("pub struct {}(pub Handle<{}>);", struct_name, asset_ty));
+                        self.line(&format!("impl Default for {} {{", struct_name));
+                        self.indent += 1;
+                        self.line(&format!("fn default() -> Self {{ {}(Handle::default()) }}", struct_name));
+                        self.indent -= 1;
+                        self.line("}");
+                    } else {
+                        self.line("#[derive(Debug, Clone, PartialEq)]");
+                        self.line(&format!("pub struct {}(pub Handle<{}>);", struct_name, asset_ty));
+                        self.line(&format!("impl Resource for {} {{}}", struct_name));
+                        self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", struct_name));
+                        self.line(&format!("impl Default for {} {{", struct_name));
+                        self.indent += 1;
+                        self.line(&format!("fn default() -> Self {{ {}(Handle::default()) }}", struct_name));
+                        self.indent -= 1;
+                        self.line("}");
+                    }
+                    return;
+                }
                 if s.is_resource {
                     let vis = "pub ";
                     let ty_s = match &s.ty {

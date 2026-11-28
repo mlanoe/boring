@@ -447,6 +447,7 @@ impl Parser {
                         if attrs.iter().any(|a| a.name == "resource" || a.name == "Resource") {
                             let_stmt.is_resource = true;
                         }
+                        let_stmt.attrs = attrs;
                         Ok(Item::Let(let_stmt))
                     }
                     TokenKind::Enum => {

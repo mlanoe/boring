@@ -167,6 +167,10 @@ def apply_velocity(mut Position pos, Velocity vel) where not Frozen:
 def setup_world():
     commands.spawn((Position(x = 0.0, y = 0.0), Velocity(dx = 10.0, dy = 5.0)))
 
+# Or declaratively as a top-level Startup entity (binds `player` as an `Entity` handle)
+@schedule(Startup)
+let player = Entity(Position(x = 0.0, y = 0.0), Velocity(dx = 10.0, dy = 5.0))
+
 # Entity lifecycle system
 def death_check(Health h) where h.current <= 0:
     despawn()

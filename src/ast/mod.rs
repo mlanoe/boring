@@ -887,8 +887,42 @@ pub struct LetStmt {
     pub is_lazy: bool,
     /// `true` when declared with `@resource` (ECS global resource).
     pub is_resource: bool,
+    /// Leading `@...` attributes (e.g. `@schedule(Startup)` on entity bindings).
+    pub attrs: Vec<Attr>,
     pub line: usize,
     pub col: usize,
+}
+
+impl LetStmt {
+    /// Returns `true` if this `let` carries any `@schedule(...)` or schedule shorthand attribute.
+    pub fn has_schedule_attr(&self) -> bool {
+        self.attrs.iter().any(|a| {
+            matches!(
+                a.name.to_ascii_lowercase().as_str(),
+                "schedule" | "startup" | "update" | "fixedupdate" | "fixed_update" | "postupdate" | "post_update" | "render"
+            )
+        })
+    }
+
+    /// Returns `true` if this `let` is a `@schedule(Startup)` / `@startup` entity declaration.
+    pub fn is_startup_entity(&self) -> bool {
+        self.attrs.iter().any(|a| {
+            a.name.eq_ignore_ascii_case("startup")
+                || (a.name.eq_ignore_ascii_case("schedule")
+                    && a.args.iter().any(|x| x.eq_ignore_ascii_case("startup")))
+        })
+    }
+
+    /// Returns `true` if this `let` is a module-level `let x = Asset.add(...)` handle declaration.
+    pub fn is_asset_let(&self) -> bool {
+        !self.has_schedule_attr()
+            && !self.is_resource
+            && matches!(
+                &self.value,
+                Some(Expr { kind: ExprKind::MethodCall(obj, method, args), .. })
+                if matches!(&obj.kind, ExprKind::Var(n) if n == "Asset") && method == "add" && args.len() == 1
+            )
+    }
 }
 
 #[derive(Debug, Clone)]

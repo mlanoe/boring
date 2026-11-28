@@ -928,7 +928,10 @@ fn desugar_trailing_array_block(
         Some(Type::Qualified(base, _)) if matches!(base.as_ref(), Type::Array(_)) => Some(base.as_ref()),
         other => other,
     };
-    let interp = match last_ty {
+    let interp = if name == "Entity" && has_parens {
+        Interp::Collect("Entity".to_string(), false)
+    } else {
+        match last_ty {
         Some(Type::Array(inner)) => match inner.as_ref() {
             Type::Named(n) if sigs.is_trait(n) => Interp::Collect(n.clone(), false),
             // `[Widget'shared]`: the element type of a shared trait, as the `.bri` writes it.
@@ -967,6 +970,7 @@ fn desugar_trailing_array_block(
         // (possibly empty) argument list, or the no-paren closure-literal
         // shorthand when there's no parentheses at all.
         None => if has_parens { Interp::Tail } else { Interp::ClosureLiteral },
+        }
     };
 
     match interp {
@@ -990,8 +994,13 @@ fn desugar_trailing_array_block(
                     }
                 }
                 let mut new_args = args;
+                let label = if name == "Entity" {
+                    Some("children".to_string())
+                } else {
+                    trailing_label(sigs, name, &new_args)
+                };
                 new_args.push(Arg {
-                    label: trailing_label(sigs, name, &new_args),
+                    label,
                     value: Expr { kind: ExprKind::Array(flat), line, col, len },
                     spread: false, default_rest: false,
                 });
@@ -1012,6 +1021,7 @@ fn desugar_trailing_array_block(
                 value: Some(Expr { kind: ExprKind::Array(vec![]), line, col, len: 0 }),
                 is_lazy: false,
                 is_resource: false,
+                attrs: Vec::new(),
                 line, col,
             }));
             // With `boring.ui`'s `Sited` in scope, a `[View]` block with control flow tags every
@@ -1021,8 +1031,13 @@ fn desugar_trailing_array_block(
             let sites = (trait_name == "View" && sigs.structs.contains_key("Sited")).then_some(&counter);
             stmts.extend(elems_to_push_stmts(&elems, CHILDREN_VAR, &elem_ty, line, col, sites));
             let mut new_args = args;
+            let label = if name == "Entity" {
+                Some("children".to_string())
+            } else {
+                trailing_label(sigs, name, &new_args)
+            };
             new_args.push(Arg {
-                label: trailing_label(sigs, name, &new_args),
+                label,
                 value: Expr { kind: ExprKind::Var(CHILDREN_VAR.to_string()), line, col, len: 0 },
                 spread: false, default_rest: false,
             });
@@ -1156,6 +1171,7 @@ fn elems_to_push_stmts(elems: &[ArrayBlockElem], children_var: &str, elem_ty: &T
                 value: Some(Expr { kind: ExprKind::Array(vec![]), line, col, len: 0 }),
                 is_lazy: false,
                 is_resource: false,
+                attrs: Vec::new(),
                 line, col,
             })];
             // Inside the group the iteration's own items get a fresh numbering.

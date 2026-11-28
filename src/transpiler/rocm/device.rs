@@ -97,6 +97,10 @@ impl DeviceEmitter {
         // helpers::DIMENSION_STRUCT_RUST — width/height are `u32`, so this must
         // stay `uint32_t`/`uint32_t`, not go through `c_type()`'s uint->uint64_t map).
         self.line("struct Dimension { uint32_t width; uint32_t height; };");
+        self.line("__device__ __forceinline__ int32_t __boring_load_i32(const uint8_t* p, int64_t off) {");
+        self.line("    if ((off & 3) == 0) return *reinterpret_cast<const int32_t*>(p + off);");
+        self.line("    return (int32_t)p[off] | ((int32_t)p[off + 1] << 8) | ((int32_t)p[off + 2] << 16) | ((int32_t)p[off + 3] << 24);");
+        self.line("}");
         self.blank();
 
         // Emit free functions as __device__ helpers, but only those actually
@@ -604,6 +608,73 @@ impl DeviceEmitter {
         }).unwrap_or_else(|| "0".into())
     }
 
+    fn split_base_offset(e: &Expr) -> (&Expr, i64) {
+        if let ExprKind::BinOp(BinOp::Add, l, r) = &e.kind {
+            if let ExprKind::Int(k) = &r.kind {
+                return (l.as_ref(), *k);
+            }
+        }
+        (e, 0)
+    }
+
+    fn try_packed_u32_load(&mut self, op: &BinOp, lhs: &Expr, rhs: &Expr) -> Option<String> {
+        if !matches!(op, BinOp::BitOr) { return None; }
+        // Match (((b[p] | (b[p + 1] << 8)) | (b[p + 2] << 16)) | (b[p + 3] << 24))
+        let (l01, b2) = match &lhs.kind {
+            ExprKind::BinOp(BinOp::BitOr, a, b) => (a.as_ref(), b.as_ref()),
+            _ => return None,
+        };
+        let (b0, b1) = match &l01.kind {
+            ExprKind::BinOp(BinOp::BitOr, a, b) => (a.as_ref(), b.as_ref()),
+            _ => return None,
+        };
+        let (a0, i0) = self.unpack_u8_shift(b0, 0)?;
+        let (a1, i1) = self.unpack_u8_shift(b1, 8)?;
+        let (a2, i2) = self.unpack_u8_shift(b2, 16)?;
+        let (a3, i3) = self.unpack_u8_shift(rhs, 24)?;
+        if a0 != a1 || a0 != a2 || a0 != a3 { return None; }
+        let (base0, off0) = Self::split_base_offset(i0);
+        let (base1, off1) = Self::split_base_offset(i1);
+        let (base2, off2) = Self::split_base_offset(i2);
+        let (base3, off3) = Self::split_base_offset(i3);
+        if off1 != off0 + 1 || off2 != off0 + 2 || off3 != off0 + 3 { return None; }
+        let b_str = self.expr(base0);
+        if self.expr(base1) != b_str || self.expr(base2) != b_str || self.expr(base3) != b_str {
+            return None;
+        }
+        Some(format!("__boring_load_i32({}, {})", c_gpu_safe_ident(a0), self.expr(i0)))
+    }
+
+    fn unpack_u8_shift<'a>(&self, e: &'a Expr, expected_shift: i64) -> Option<(&'a str, &'a Expr)> {
+        let inner = if expected_shift == 0 {
+            e
+        } else {
+            match &e.kind {
+                ExprKind::BinOp(BinOp::Shl, l, r) => match &r.kind {
+                    ExprKind::Int(s) if *s == expected_shift => l.as_ref(),
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        };
+        let idx_expr = match &inner.kind {
+            ExprKind::Call(callee, args) if args.len() == 1 => match &callee.kind {
+                ExprKind::Var(n) if matches!(n.as_str(), "int" | "int32") => &args[0].value,
+                _ => return None,
+            },
+            ExprKind::Cast(val, _) => val.as_ref(),
+            _ => return None,
+        };
+        let (arr, idx) = match &idx_expr.kind {
+            ExprKind::Index(arr, idx) => (arr.as_ref(), idx.as_ref()),
+            _ => return None,
+        };
+        let arr_name = match &arr.kind { ExprKind::Var(n) => n.as_str(), _ => return None };
+        let is_u8 = self.current_fields.iter().any(|f| f.name == arr_name && elem_c_type(&f.ty) == "uint8_t");
+        if !is_u8 { return None; }
+        Some((arr_name, idx))
+    }
+
     fn expr(&mut self, e: &Expr) -> String {
         match &e.kind {
             ExprKind::Int(n)   => n.to_string(),
@@ -630,6 +701,7 @@ impl DeviceEmitter {
 
             ExprKind::BinOp(op, lhs, rhs) => {
                 if let Some(s) = self.fx_binop(op, lhs, rhs) { return s; }
+                if let Some(s) = self.try_packed_u32_load(op, lhs, rhs) { return s; }
                 let l = self.expr(lhs);
                 let r = self.expr(rhs);
                 {

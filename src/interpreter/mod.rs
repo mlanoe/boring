@@ -3895,18 +3895,18 @@ impl Interpreter {
                         }
                     }
                 }
-                // Initialise type vars/lets: evaluate default expressions and store them.
-                for tv in &decl.type_vars {
-                    let key = format!("{}::{}", decl.name, tv.name);
-                    let val = self.eval_expr(&tv.default, Rc::clone(&env))?;
-                    self.type_var_store.insert(key, val);
-                }
-                // Register the merged struct
+                // Register the merged struct first so `type let`/`type var` defaults can construct `Self`.
                 let val = Value::Struct { decl: Box::new(merged), captured: Rc::clone(&env) };
                 env.borrow_mut().define(&decl.name, val.clone());
                 // Also register in global so call_method can find it by type_name regardless of nesting depth.
                 if !Rc::ptr_eq(&env, &self.global) {
                     self.global.borrow_mut().define(&decl.name, val);
+                }
+                // Initialise type vars/lets: evaluate default expressions and store them.
+                for tv in &decl.type_vars {
+                    let key = format!("{}::{}", decl.name, tv.name);
+                    let val = self.eval_expr(&tv.default, Rc::clone(&env))?;
+                    self.type_var_store.insert(key, val);
                 }
                 // Check that every field type carries a qualifier for heap types
                 for field in &decl.fields {
@@ -3988,6 +3988,10 @@ impl Interpreter {
                 Ok(())
             }
             Item::Let(stmt) => {
+                if stmt.is_startup_entity() || stmt.is_asset_let() {
+                    env.borrow_mut().define(&stmt.name, Value::Nil);
+                    return Ok(());
+                }
                 // Top-level lets are always global; `is_static` here is a no-op
                 // (top-level is already global), but we honour `is_pub` as a marker.
                 if let Some(ty) = &stmt.ty {

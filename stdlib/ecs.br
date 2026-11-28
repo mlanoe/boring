@@ -64,6 +64,12 @@ pub struct Vec2:
             return Vec2(x = 0.0, y = 0.0)
         Vec2(x = x / len, y = y / len)
 
+    req Vec2 normalizeOrZero():
+        self.normalize()
+
+    req Vec2 normalize_or_zero():
+        self.normalize()
+
     req float32 dot(Vec2 other):
         x * other.x + y * other.y
 
@@ -75,6 +81,12 @@ pub struct Vec3:
     pub var float32 y = 0.0
     pub var float32 z = 0.0
 
+    pub type let Vec3 ZERO = Vec3(x = 0.0, y = 0.0, z = 0.0)
+    pub type let Vec3 ONE = Vec3(x = 1.0, y = 1.0, z = 1.0)
+    pub type let Vec3 X = Vec3(x = 1.0, y = 0.0, z = 0.0)
+    pub type let Vec3 Y = Vec3(x = 0.0, y = 1.0, z = 0.0)
+    pub type let Vec3 Z = Vec3(x = 0.0, y = 0.0, z = 1.0)
+
     pub type req Vec3 new(float32 x, float32 y, float32 z):
         Vec3(x = x, y = y, z = z)
 
@@ -83,6 +95,27 @@ pub struct Vec3:
 
     req Vec2 truncate():
         Vec2(x = x, y = y)
+
+    req Vec3 sub(Vec3 o):
+        Vec3(x = x - o.x, y = y - o.y, z = z - o.z)
+
+    req Vec3 add(Vec3 o):
+        Vec3(x = x + o.x, y = y + o.y, z = z + o.z)
+
+    req Vec3 cross(Vec3 o):
+        Vec3(x = y * o.z - z * o.y, y = z * o.x - x * o.z, z = x * o.y - y * o.x)
+
+    req float32 dot(Vec3 o):
+        x * o.x + y * o.y + z * o.z
+
+    req float32 length():
+        ((x as float) * (x as float) + (y as float) * (y as float) + (z as float) * (z as float)).sqrt() as float32
+
+    req Vec3 normalize():
+        let len = self.length()
+        if len == 0.0:
+            return Vec3(x = 0.0, y = 0.0, z = 0.0)
+        Vec3(x = x / len, y = y / len, z = z / len)
 
 pub struct Color:
     pub var float32 r = 1.0
@@ -120,28 +153,52 @@ pub struct Quat:
     pub var float32 z = 0.0
     pub var float32 w = 1.0
 
+    pub type let Quat IDENTITY = Quat(x = 0.0, y = 0.0, z = 0.0, w = 1.0)
+
+    type req Quat fromRotationX(float32 radians):
+        Quat(x = (radians / 2.0).sin(), y = 0.0, z = 0.0, w = (radians / 2.0).cos())
+
+    type req Quat from_rotation_x(float32 radians):
+        Quat(x = (radians / 2.0).sin(), y = 0.0, z = 0.0, w = (radians / 2.0).cos())
+
+    type req Quat fromRotationY(float32 radians):
+        Quat(x = 0.0, y = (radians / 2.0).sin(), z = 0.0, w = (radians / 2.0).cos())
+
+    type req Quat from_rotation_y(float32 radians):
+        Quat(x = 0.0, y = (radians / 2.0).sin(), z = 0.0, w = (radians / 2.0).cos())
+
     type req Quat fromRotationZ(float32 radians):
         Quat(x = 0.0, y = 0.0, z = (radians / 2.0).sin(), w = (radians / 2.0).cos())
 
     type req Quat from_rotation_z(float32 radians):
         Quat(x = 0.0, y = 0.0, z = (radians / 2.0).sin(), w = (radians / 2.0).cos())
 
+    req Quat mul(Quat rhs):
+        Quat(
+            x = w * rhs.x + x * rhs.w + y * rhs.z - z * rhs.y,
+            y = w * rhs.y - x * rhs.z + y * rhs.w + z * rhs.x,
+            z = w * rhs.z + x * rhs.y - y * rhs.x + z * rhs.w,
+            w = w * rhs.w - x * rhs.x - y * rhs.y - z * rhs.z
+        )
+
 pub struct Transform as Component:
     pub var mut Vec3 translation = Vec3(x = 0.0, y = 0.0, z = 0.0)
     pub var mut Quat rotation = Quat(x = 0.0, y = 0.0, z = 0.0, w = 1.0)
     pub var mut Vec3 scale = Vec3(x = 1.0, y = 1.0, z = 1.0)
 
-    type req Transform fromXyz(float32 x, float32 y, float32 z):
+    pub type let Transform IDENTITY = Transform()
+
+    pub type req Transform fromXyz(float32 x, float32 y, float32 z):
         Transform(translation = Vec3(x = x, y = y, z = z), scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
 
-    type req Transform from_xyz(float32 x, float32 y, float32 z):
+    pub type req Transform from_xyz(float32 x, float32 y, float32 z):
         Transform(translation = Vec3(x = x, y = y, z = z), scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
 
     req Transform withScale(Vec3 s):
-        Transform(translation = translation, scale = s)
+        Transform(translation = translation, rotation = rotation, scale = s)
 
     req Transform with_scale(Vec3 s):
-        Transform(translation = translation, scale = s)
+        Transform(translation = translation, rotation = rotation, scale = s)
 
     type req Transform fromTranslation(Vec3 t):
         Transform(translation = t, scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
@@ -149,23 +206,90 @@ pub struct Transform as Component:
     type req Transform from_translation(Vec3 t):
         Transform(translation = t, scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
 
+    req Transform lookingAt(Vec3 target, Vec3 up):
+        let forward = target.sub(translation).normalize()
+        let right = forward.cross(up).normalize()
+        let cam_up = right.cross(forward)
+        # Orthonormal basis: +X = right, +Y = cam_up, +Z = -forward
+        let m00 = right.x as float
+        let m01 = cam_up.x as float
+        let m02 = -(forward.x as float)
+        let m10 = right.y as float
+        let m11 = cam_up.y as float
+        let m12 = -(forward.y as float)
+        let m20 = right.z as float
+        let m21 = cam_up.z as float
+        let m22 = -(forward.z as float)
+        let trace = m00 + m11 + m22
+        var float qx = 0.0
+        var float qy = 0.0
+        var float qz = 0.0
+        var float qw = 1.0
+        if trace > 0.0:
+            let s = (trace + 1.0).sqrt() * 2.0
+            qw = 0.25 * s
+            qx = (m21 - m12) / s
+            qy = (m02 - m20) / s
+            qz = (m10 - m01) / s
+        elif m00 > m11 and m00 > m22:
+            let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0
+            qw = (m21 - m12) / s
+            qx = 0.25 * s
+            qy = (m01 + m10) / s
+            qz = (m02 + m20) / s
+        elif m11 > m22:
+            let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0
+            qw = (m02 - m20) / s
+            qx = (m01 + m10) / s
+            qy = 0.25 * s
+            qz = (m12 + m21) / s
+        else:
+            let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0
+            qw = (m10 - m01) / s
+            qx = (m02 + m20) / s
+            qy = (m12 + m21) / s
+            qz = 0.25 * s
+        Transform(translation = translation, rotation = Quat(x = qx as float32, y = qy as float32, z = qz as float32, w = qw as float32), scale = scale)
+
+    req Transform looking_at(Vec3 target, Vec3 up):
+        self.lookingAt(target, up)
+
+    def void rotateX(float32 angle):
+        rotation = rotation.mul(Quat.fromRotationX(angle))
+
+    def void rotate_x(float32 angle):
+        rotation = rotation.mul(Quat.fromRotationX(angle))
+
+    def void rotateY(float32 angle):
+        rotation = rotation.mul(Quat.fromRotationY(angle))
+
+    def void rotate_y(float32 angle):
+        rotation = rotation.mul(Quat.fromRotationY(angle))
+
+    def void rotateZ(float32 angle):
+        rotation = rotation.mul(Quat.fromRotationZ(angle))
+
+    def void rotate_z(float32 angle):
+        rotation = rotation.mul(Quat.fromRotationZ(angle))
+
 pub struct Image:
-    # Minimal headless stand-in: real raster storage/`Assets<Image>::get_mut`
-    # pixel-buffer access (e.g. `scratch-boring/boring/pen.br`'s pen-canvas
-    # drawing) is a separate, larger follow-up — see this file's own
-    # "Headless Asset, Mesh, Audio, and UI Stubs" section comment. This exists
-    # only so `Handle<Image>`/`Assets<Image>`/`Sprite.image`/`Image.new_fill`
-    # type-check and a program compiles; it carries no real pixel data yet.
-    pub int width = 0
-    pub int height = 0
+    pub int width_px = 0
+    pub int height_px = 0
+    pub var mut [uint8]? data = nil
+
+    pub req int width():
+        width_px
+
+    pub req int height():
+        height_px
 
     type req Image newFill(Extent3d size, TextureDimension dimension, [uint8] pixel, TextureFormat format, RenderAssetUsages asset_usage):
-        Image(width = size.width as int, height = size.height as int)
+        Image(width_px = size.width as int, height_px = size.height as int, data = nil)
 
     type req Image new_fill(Extent3d size, TextureDimension dimension, [uint8] pixel, TextureFormat format, RenderAssetUsages asset_usage):
-        Image(width = size.width as int, height = size.height as int)
+        Image(width_px = size.width as int, height_px = size.height as int, data = nil)
 
-@require(Transform)
+@require(Transform, Visibility)
 pub struct Sprite as Component:
     pub var mut Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
     pub var mut Vec2? custom_size = nil
@@ -210,12 +334,9 @@ pub enum Visibility as Component:
 
 pub struct Window as Component:
     pub string title = ""
-    # Fixed headless "stage" resolution (no real OS window exists under
-    # --ecs boring) — matches `scratch-boring`'s own fixed 480x360 logical
-    # canvas (`pen.br`'s own pen-canvas size), the one concrete resolution a
-    # headless Scratch-style 2D project actually needs.
     pub float32 widthPx = 480.0
     pub float32 heightPx = 360.0
+    pub var Vec2? cursor_pos = nil
 
     req float32 width():
         widthPx
@@ -223,15 +344,11 @@ pub struct Window as Component:
     req float32 height():
         heightPx
 
-    # No real cursor position without a real OS window — always `nil`,
-    # matching this file's own "`query single? Window` safely evaluates to
-    # `None` in a headless test" convention (a real `Window` entity is never
-    # spawned headlessly in the first place, so this never actually runs).
     req Vec2? cursorPosition():
-        nil
+        cursor_pos
 
     req Vec2? cursor_position():
-        nil
+        cursor_pos
 
 # ── Ambient Resources: Time & ButtonInput ─────────────────────────────────────
 
@@ -257,7 +374,7 @@ pub struct Time as Resource:
     req float elapsed_secs_f64():
         elapsed
 
-    def void advanceBy(float dt):
+    pub def void advanceBy(float dt):
         delta = dt
         elapsed += dt
 
@@ -312,6 +429,7 @@ pub enum KeyCode:
     ShiftRight
     ControlLeft
     ControlRight
+    Comma
 
     req string keyName():
         match self:
@@ -364,6 +482,7 @@ pub enum KeyCode:
             ShiftRight: "ShiftRight"
             ControlLeft: "ControlLeft"
             ControlRight: "ControlRight"
+            Comma: "Comma"
 
 pub enum MouseButton:
     Left
@@ -438,17 +557,17 @@ pub struct ButtonInput<T as Debug> as Resource:
             held.remove(k)
             just_released.insert(k)
 
-    def void pressKey(string key):
+    pub def void pressKey(string key):
         if !held.contains(key):
             just_pressed.insert(key)
         held.insert(key)
 
-    def void releaseKey(string key):
+    pub def void releaseKey(string key):
         if held.contains(key):
             held.remove(key)
             just_released.insert(key)
 
-    def void clearFrame():
+    pub def void clearFrame():
         just_pressed.clear()
         just_released.clear()
 
@@ -495,8 +614,16 @@ pub struct KeyboardInput as Event:
 # audio playback and image/texture rendering — see this file's own "Headless
 # ... Stubs" section comments for the others.
 pub struct MessageReader<T> as Resource:
+    pub var mut [T] events = []
+
     req [T] read():
-        []
+        events
+
+    def void push(T ev):
+        events.push(ev)
+
+    def void clear():
+        events.clear()
 
 # ── Headless Asset, Mesh, Audio, and UI Stubs ─────────────────────────────────
 
@@ -517,12 +644,72 @@ pub struct AssetServer as Resource:
 
 pub struct Mesh:
     pub int kind = 0
+    pub float32 size_x = 1.0
+    pub float32 size_y = 1.0
+    pub float32 size_z = 1.0
 
 pub struct Circle:
     pub float32 radius = 0.5
 
     type req Circle default():
         Circle(radius = 0.5)
+
+pub struct Cuboid:
+    pub float32 half_x = 0.5
+    pub float32 half_y = 0.5
+    pub float32 half_z = 0.5
+
+    init(float32 x_len, float32 y_len, float32 z_len):
+        self.half_x = x_len / 2.0
+        self.half_y = y_len / 2.0
+        self.half_z = z_len / 2.0
+
+pub struct Sphere:
+    pub float32 radius = 0.5
+
+    pub type req Sphere new(float32 r):
+        Sphere(radius = r)
+
+pub struct PlaneMeshBuilder:
+    pub float32 width = 1.0
+    pub float32 depth = 1.0
+
+    req Mesh size(float32 x, float32 z):
+        Mesh(kind = 2, size_x = x, size_y = 0.0, size_z = z)
+
+pub struct Plane3d:
+    pub Vec3 normal = Vec3(x = 0.0, y = 1.0, z = 0.0)
+
+    type req Plane3d default():
+        Plane3d()
+
+    req PlaneMeshBuilder mesh():
+        PlaneMeshBuilder()
+
+pub struct StandardMaterial:
+    pub Color base_color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
+    pub float32 metallic = 0.0
+    pub float32 perceptual_roughness = 0.5
+
+@require(Transform)
+pub struct Mesh3d as Component:
+    pub Handle<Mesh> mesh = Handle<Mesh>(id = 0)
+
+pub struct MeshMaterial3d<M> as Component:
+    pub Handle<M> material = Handle<M>(id = 0)
+
+@require(Transform)
+pub struct PointLight as Component:
+    pub bool shadow_maps_enabled = false
+    pub float32 intensity = 100000.0
+    pub float32 range = 20.0
+    pub Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
+
+@require(Transform)
+pub struct DirectionalLight as Component:
+    pub float32 illuminance = 10000.0
+    pub bool shadow_maps_enabled = false
+    pub Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
 
 pub struct ColorMaterial:
     pub Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
@@ -581,12 +768,25 @@ pub struct TextRef:
     pub var string pointee = ""
 
 pub struct TextUiWriter as Resource:
+    pub var mut {string = string} spans = {=}
+
     def TextRef text(Entity e, int index):
         TextRef(pointee = "")
+
+    def void setText(Entity e, int index, string val):
+        let key = "{e.id}:{index}"
+        spans.insert(key, val)
+
+pub struct Children as Component:
+    pub var mut [Entity] entities = []
+
+pub struct ChildOf as Component:
+    pub Entity parent = Entity(id = 0, generation = 0)
 
 # World-space text (as opposed to `Text`/screen-space UI text above) — a plain
 # `Component`, matching real Bevy's `Text2d` shape closely enough for a
 # headless/2D-only project (no font-metrics-driven layout here).
+@require(Transform, Visibility)
 pub struct Text2d as Component:
     pub var string value = ""
 
@@ -616,18 +816,20 @@ pub enum Volume:
             Linear(v): v
 
 pub struct PlaybackSettings as Component:
-    pub var float32 volume = 1.0
+    pub var Volume volume = Volume.Linear(1.0)
     pub var float32 speed = 1.0
     pub var bool spatial = false
 
+    pub type let PlaybackSettings DESPAWN = PlaybackSettings(volume = Volume.Linear(1.0), speed = 1.0, spatial = false)
+
     type req PlaybackSettings default():
-        PlaybackSettings(volume = 1.0, speed = 1.0, spatial = false)
+        PlaybackSettings(volume = Volume.Linear(1.0), speed = 1.0, spatial = false)
 
     req PlaybackSettings withVolume(Volume v):
-        PlaybackSettings(volume = v.value(), speed = speed, spatial = spatial)
+        PlaybackSettings(volume = v, speed = speed, spatial = spatial)
 
     req PlaybackSettings with_volume(Volume v):
-        PlaybackSettings(volume = v.value(), speed = speed, spatial = spatial)
+        PlaybackSettings(volume = v, speed = speed, spatial = spatial)
 
     req PlaybackSettings withSpeed(float32 s):
         PlaybackSettings(volume = volume, speed = s, spatial = spatial)
@@ -830,7 +1032,7 @@ pub struct World:
     var mut {string = Resource'shared} resources = {=}
     var mut [int] free_ids = []
 
-    def Entity spawnEmpty():
+    pub def Entity spawnEmpty():
         if !free_ids.isEmpty():
             let idx = free_ids[free_ids.count() - 1]
             free_ids = free_ids.slice(0, free_ids.count() - 1)
@@ -849,12 +1051,12 @@ pub struct World:
         changed_ticks.push({=})
         Entity(id = idx, generation = 0)
 
-    req bool isAlive(Entity e):
+    pub req bool isAlive(Entity e):
         if e.id < 0 or e.id >= alive.count():
             return false
         alive[e.id] and generations[e.id] == e.generation
 
-    def void despawn(Entity e):
+    pub def void despawn(Entity e):
         if !self.isAlive(e):
             return
         alive[e.id] = false
@@ -864,7 +1066,7 @@ pub struct World:
         changed_ticks[e.id] = {=}
         free_ids.push(e.id)
 
-    def void insertComponent(Entity e, string type_name, Component'shared comp):
+    pub def void insertComponent(Entity e, string type_name, Component'shared comp):
         if !self.isAlive(e):
             return
         let already = components[e.id].contains(type_name)
@@ -885,7 +1087,7 @@ pub struct World:
             return false
         components[e.id].contains(type_name)
 
-    req Component'shared? getComponent(Entity e, string type_name):
+    pub req Component'shared? getComponent(Entity e, string type_name):
         if !self.isAlive(e):
             return nil
         components[e.id].get(type_name)
@@ -910,7 +1112,7 @@ pub struct World:
             Some(t): t == tick
             None: false
 
-    req [Entity] queryEntities([string] with_types, [string] without_types):
+    pub req [Entity] queryEntities([string] with_types, [string] without_types):
         var mut [Entity] result = []
         var int i = 0
         while i < alive.count():
@@ -930,16 +1132,16 @@ pub struct World:
             i += 1
         result
 
-    def void insertResource(string name, Resource'shared res):
+    pub def void insertResource(string name, Resource'shared res):
         resources.insert(name, res)
 
-    req Resource'shared? getResource(string name):
+    pub req Resource'shared? getResource(string name):
         resources.get(name)
 
     req bool hasResource(string name):
         resources.contains(name)
 
-    def void advanceTick():
+    pub def void advanceTick():
         tick += 1
 
     req int entityCount():
@@ -965,7 +1167,7 @@ pub struct Commands:
     var mut [PendingInsert] pending_inserts = []
     var mut [PendingRemove] pending_removes = []
 
-    def void despawn(Entity e):
+    pub def void despawn(Entity e):
         pending_despawns.push(e)
 
     def void insert(Entity e, string type_name, Component'shared comp):

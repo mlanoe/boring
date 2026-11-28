@@ -2488,7 +2488,7 @@ fn parse_build_command(build_args: &[String]) {
         process::exit(1);
     }
 
-    let ecs_backend = ecs_override.unwrap_or(transpiler::EcsBackend::Bevy);
+    let ecs_backend = ecs_override.unwrap_or(transpiler::EcsBackend::Boring);
     let config = TranspileConfig { mode, threading, ecs_backend, ecs_window, inline_auto_bytes, instrument, sanitize, source_dir: PathBuf::new(), gpu_kernels: Vec::new(), gpu_kernel_generic_names: std::collections::HashMap::new(), is_gpu_target: false, is_simd_target: false, wgpu_dynamic_block: false, gpu_top_level_handled_by_host: false, screen_setup: None, external_tuple_structs: Vec::new(), external_const_fns: Vec::new(), external_optional_fields: Vec::new(), known_derives: Vec::new(), deps: std::collections::HashMap::new(), external_fns: Vec::new(), external_field_types: Vec::new(), unified_routing: false };
 
     if emit_rust {
