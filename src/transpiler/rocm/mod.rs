@@ -312,6 +312,14 @@ use std::path::PathBuf;
 // for an older SDK install that still needs the workaround above.
 fn hipcc_command(rocm_path: &str) -> Command {
     if cfg!(windows) {
+        if rocm_path.is_empty() {
+            // Neither ROCM_PATH nor HIP_PATH is set -- no known install root to
+            // anchor a direct path against, so fall back to a PATH lookup (same
+            // as the non-Windows branch below). This reopens the hipcc.bat/
+            // shadowing pitfalls the direct-path approach exists to avoid, but
+            // only when we have no install root to use instead.
+            return Command::new("hipcc");
+        }
         let direct = format!("{rocm_path}/bin/hipcc.exe");
         if std::path::Path::new(&direct).is_file() {
             Command::new(direct)
@@ -326,9 +334,19 @@ fn hipcc_command(rocm_path: &str) -> Command {
 fn main() {
     println!("cargo:rerun-if-changed=kernels/main.hip");
     println!("cargo:rerun-if-env-changed=ROCM_PATH");
+    println!("cargo:rerun-if-env-changed=HIP_PATH");
 
-    let rocm_path = std::env::var("ROCM_PATH").unwrap_or_else(|_| "/opt/rocm".to_string());
-    println!("cargo:rustc-link-search=native={}/lib", rocm_path);
+    // The ROCm Windows installer sets HIP_PATH, not ROCM_PATH (ROCM_PATH is
+    // the Linux installer's convention) -- fall back to it before falling
+    // back further to a bare default, mirroring host.rs's identical
+    // ROCM_PATH/HIP_PATH/default chain for __boring_rocblas_tensile_available.
+    let rocm_path = std::env::var("ROCM_PATH")
+        .or_else(|_| std::env::var("HIP_PATH"))
+        .unwrap_or_else(|_| if cfg!(windows) { String::new() } else { "/opt/rocm".to_string() });
+    let rocm_path = rocm_path.trim_end_matches(['/', '\\']).to_string();
+    if !rocm_path.is_empty() {
+        println!("cargo:rustc-link-search=native={}/lib", rocm_path);
+    }
     println!("cargo:rustc-link-lib=dylib=amdhip64");
     // BORING_LINK_ROCBLAS
 
@@ -339,10 +357,22 @@ fn main() {
     // object, the HIP analogue of `nvcc --ptx` -- loaded at runtime via
     // `hipModuleLoadData` (see host.rs's `boring_gpu_init`). Set
     // BORING_ROCM_ARCH (e.g. "gfx1100") to target a specific GPU architecture;
-    // left unset, hipcc uses its own default detection.
+    // left unset, this build probes the local GPU's own gcnArchName (below)
+    // rather than trusting hipcc's own default detection -- confirmed on a
+    // real machine (AMD Radeon RX 6600 / gfx1032, HIP SDK 7.x) that an
+    // unqualified `--genco` with no `--offload-arch` silently produces a code
+    // object hipcc itself accepts but that does not match the local device:
+    // the build succeeds, but every kernel launch then fails at runtime with
+    // "HIP error 209: no kernel image is available for execution on the
+    // device" -- a `boring_gpu_init()` failure the multi-target dispatcher
+    // (by design) treats as "this backend can't take this kernel" and quietly
+    // falls back to another backend/the CPU, so this never surfaced as a
+    // build error, only as ROCm never actually running anything.
     let mut cmd = hipcc_command(&rocm_path);
     cmd.args(["--genco", "-O2", "-o", co_path.to_str().unwrap(), "kernels/main.hip"]);
     if let Ok(arch) = std::env::var("BORING_ROCM_ARCH") {
+        cmd.arg(format!("--offload-arch={}", arch));
+    } else if let Some(arch) = probe_hip_arch(&out_dir, &rocm_path) {
         cmd.arg(format!("--offload-arch={}", arch));
     }
 
@@ -356,6 +386,55 @@ fn main() {
     println!("cargo:rustc-env=BORING_HIP_CO_PATH={}", co_path.display());
 
     probe_hip_device_attributes(&out_dir, &rocm_path);
+}
+
+// Compiles and runs a tiny program that calls `hipGetDeviceProperties` on
+// device 0 and prints its `gcnArchName` (e.g. "gfx1032") -- the architecture
+// the local GPU actually reports at runtime. Used as the default
+// `--offload-arch` for the `--genco` compile right above when the user
+// hasn't set BORING_ROCM_ARCH, because trusting hipcc's own default
+// detection was confirmed wrong on a real machine (see the comment at this
+// function's call site). Unlike `probe_hip_device_attributes` below (which
+// only reads compile-time header constants), this one calls an actual HIP
+// runtime entry point and so needs a real device and a linked runtime --
+// `None` on any failure (no device, can't compile/link/run), in which case
+// the caller leaves `--offload-arch` unset, exactly like before this probe
+// existed.
+fn probe_hip_arch(out_dir: &str, rocm_path: &str) -> Option<String> {
+    let probe_c = PathBuf::from(out_dir).join("__boring_hip_arch_probe.c");
+    let probe_bin = PathBuf::from(out_dir).join("__boring_hip_arch_probe");
+
+    std::fs::write(&probe_c, "\
+#include <hip/hip_runtime.h>\n\
+#include <stdio.h>\n\
+int main(void) {\n\
+    hipDeviceProp_t prop;\n\
+    if (hipGetDeviceProperties(&prop, 0) != hipSuccess) return 1;\n\
+    printf(\"%s\\n\", prop.gcnArchName);\n\
+    return 0;\n\
+}\n\
+").ok()?;
+
+    // Same direct-path rationale as `probe_hip_device_attributes` below (and
+    // the real-machine-confirmed `hipcc_command` doc comment above it).
+    let compiled = hipcc_command(rocm_path)
+        .args([
+            "-D__HIP_PLATFORM_AMD__",
+            "-I", &format!("{rocm_path}/include"),
+            "-o", probe_bin.to_str().unwrap(),
+            probe_c.to_str().unwrap(),
+        ])
+        .status();
+    if !matches!(compiled, Ok(s) if s.success()) {
+        return None;
+    }
+
+    let output = Command::new(&probe_bin).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let arch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if arch.is_empty() { None } else { Some(arch) }
 }
 
 // Compiles and runs a tiny host-only C program against this machine's own

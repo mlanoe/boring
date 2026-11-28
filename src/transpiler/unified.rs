@@ -311,7 +311,17 @@ pub fn stream_adapters(
 ) -> (String, Vec<(String, Vec<RouteField>)>) {
     let mut out = String::new();
     out.push_str("\n// ---- multi-target adapters ----\n");
-    out.push_str("pub fn __boring_unified_init() -> bool { boring_gpu_init().is_ok() }\n");
+    out.push_str("pub fn __boring_unified_init() -> bool {\n");
+    out.push_str("    match boring_gpu_init() {\n");
+    out.push_str("        Ok(()) => true,\n");
+    out.push_str("        Err(e) => {\n");
+    out.push_str("            if std::env::var_os(\"BORING_BACKEND_VERBOSE\").is_some() {\n");
+    out.push_str("                eprintln!(\"boring: init failed, falling back to another backend: {e}\");\n");
+    out.push_str("            }\n");
+    out.push_str("            false\n");
+    out.push_str("        }\n");
+    out.push_str("    }\n");
+    out.push_str("}\n");
     let mut routes = Vec::new();
     for k in kernels {
         if !plain_kernel_names.contains(&k.name) {

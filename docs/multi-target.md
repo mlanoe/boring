@@ -233,4 +233,5 @@ it. Run with `BORING_BACKEND_VERBOSE=1` to see which scores are priors.
 ## Not implemented yet
 
 - A remote service as a backend.
-- Checking ROCm's device-side swap, copy and ranged read on a real device (they compile; `multi_target::rocm_copies_and_reads_ranges_on_the_device` runs where `hipcc` exists).
+
+`multi_target::rocm_copies_and_reads_ranges_on_the_device` (device-side swap, copy and ranged read) now passes on a real device as of 2026-11-28 (AMD Radeon RX 6600) — see [rocm-backend.md](rocm-backend.html)'s hardware-validation section for what that took (two real build/runtime bugs, fixed).
