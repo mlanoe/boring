@@ -1237,7 +1237,7 @@ kernel:
 fn screen_programs_route_their_surfaces() {
     let dir = project("screen_life");
     std::fs::write(source(&dir), SCREEN_LIFE).unwrap();
-    let target = if cfg!(target_os = "macos") { "metal,simd" } else { "simd" };
+    let target = if cfg!(target_os = "macos") { "metal,simd" } else { "wgpu,simd" };
     let out = build(&dir, target);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let cache = dir.join("cache");

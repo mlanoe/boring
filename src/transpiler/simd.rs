@@ -6225,10 +6225,15 @@ impl Emitter {
                 .or_else(|| self.global_consts.get(name))
                 .cloned(),
             ExprKind::Index(object, _) | ExprKind::LabeledIndex(object, _) => {
-                if let ExprKind::Var(name) = &object.kind {
-                    self.value_types.get(name).cloned()
-                } else {
-                    None
+                match &object.kind {
+                    ExprKind::Var(name) => self.value_types.get(name).cloned(),
+                    // `self.field[i]` — a kernel struct field is registered in
+                    // `value_types` keyed by its bare name (see the `field.name`
+                    // insert above), the same as a local/param; look it up the
+                    // same way so `self.p[i].raw` inside a struct method promotes
+                    // to `.raw()` exactly like a plain `p[i].raw` does.
+                    ExprKind::Field(_, field_name) => self.value_types.get(field_name).cloned(),
+                    _ => None,
                 }
             }
             ExprKind::Cast(_, value_ty) => Some(ty(value_ty)),
@@ -6305,6 +6310,33 @@ impl Emitter {
                     }
                     _ => None,
                 }),
+            // Every fixed-point method that returns the SAME format as its receiver
+            // (docs/fixed-point-types.md: `floor/ceil/round/trunc/fract`, `abs`,
+            // `signum`, `min`/`max`/`clamp`, the `wrapping*`/`saturating*`/
+            // `mulRound`/`divRound` overflow-policy variants, and the Phase-5 math
+            // functions `sqrt`/`sin`/`cos`/`tan`/`exp`/`ln`) — propagate the
+            // receiver's type the same way the free-function-call form above
+            // (`ExprKind::Call`, "sum"/"min"/"max"/"clamp") does, falling back to an
+            // argument's type for the binary ones so `q.max(p)` still resolves via
+            // `p` if `q` itself can't be. Not `checked*` (returns `T?`, a different
+            // shape `expr_type` doesn't model). Needed so a cast immediately
+            // wrapping one of these (`(p.max(q) as int)`, `(self.w[i].ceil() as
+            // int)`) recognizes the inner value as Fixed instead of emitting an
+            // invalid Rust `as i32` on a non-primitive `Fixed16_16`.
+            ExprKind::MethodCall(receiver, method, args)
+                if matches!(
+                    method.as_str(),
+                    "floor" | "ceil" | "round" | "trunc" | "fract" | "abs" | "signum"
+                        | "min" | "max" | "clamp"
+                        | "wrappingAdd" | "wrappingSub" | "wrappingMul" | "wrappingDiv"
+                        | "saturatingAdd" | "saturatingSub" | "saturatingMul" | "saturatingDiv"
+                        | "mulRound" | "divRound"
+                        | "sqrt" | "sin" | "cos" | "tan" | "exp" | "ln"
+                ) =>
+            {
+                self.expr_type(receiver)
+                    .or_else(|| args.iter().find_map(|arg| self.expr_type(&arg.value)))
+            }
             ExprKind::Pipe(object, method, _) if method == "filter" => self.expr_type(object),
             ExprKind::Pipe(_, method, args) if method == "map" => args
                 .first()
