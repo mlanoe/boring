@@ -276,10 +276,74 @@ impl<'a> HostEmitter<'a> {
         self.line("    cap: u64,");
         self.line("    cursor: u64,");
         self.line("}");
+        self.line("pub struct __BoringWgpuBuf {");
+        self.line("    buf: Option<wgpu::Buffer>,");
+        self.line("    size: u64,");
+        self.line("    usage_bits: u32,");
+        self.line("}");
+        self.line("impl std::ops::Deref for __BoringWgpuBuf {");
+        self.line("    type Target = wgpu::Buffer;");
+        self.line("    fn deref(&self) -> &wgpu::Buffer { self.buf.as_ref().unwrap() }");
+        self.line("}");
+        self.line("impl Drop for __BoringWgpuBuf {");
+        self.line("    fn drop(&mut self) {");
+        self.line("        if let Some(buf) = self.buf.take() {");
+        self.line("            if self.size > 0 {");
+        self.line("                __BORING_WGPU_BUF_POOL.with(|p| {");
+        self.line("                    let mut pool = p.borrow_mut();");
+        self.line("                    if pool.total_bytes + self.size <= 512 * 1024 * 1024 {");
+        self.line("                        pool.total_bytes += self.size;");
+        self.line("                        pool.pending.push((buf, self.size, self.usage_bits));");
+        self.line("                    }");
+        self.line("                });");
+        self.line("            }");
+        self.line("        }");
+        self.line("    }");
+        self.line("}");
+        self.line("struct __BoringWgpuBufPool {");
+        self.line("    free: std::collections::HashMap<(u64, u32), Vec<wgpu::Buffer>>,");
+        self.line("    pending: Vec<(wgpu::Buffer, u64, u32)>,");
+        self.line("    total_bytes: u64,");
+        self.line("}");
         self.line("thread_local! {");
         self.line("    static __BORING_WGPU_BATCH_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };");
         self.line("    static __BORING_WGPU_BATCH: std::cell::RefCell<Option<__BoringWgpuBatch>> = const { std::cell::RefCell::new(None) };");
         self.line("    static __BORING_PARAMS_SLAB: std::cell::RefCell<Option<__BoringParamsSlab>> = const { std::cell::RefCell::new(None) };");
+        self.line("    static __BORING_WGPU_BUF_POOL: std::cell::RefCell<__BoringWgpuBufPool> = std::cell::RefCell::new(__BoringWgpuBufPool {");
+        self.line("        free: std::collections::HashMap::new(),");
+        self.line("        pending: Vec::new(),");
+        self.line("        total_bytes: 0,");
+        self.line("    });");
+        self.line("}");
+        self.line("fn __boring_wgpu_flush_pool() {");
+        self.line("    __BORING_WGPU_BUF_POOL.with(|p| {");
+        self.line("        let mut pool = p.borrow_mut();");
+        self.line("        let pending = std::mem::take(&mut pool.pending);");
+        self.line("        for (buf, size, usage_bits) in pending {");
+        self.line("            let bucket = pool.free.entry((size, usage_bits)).or_default();");
+        self.line("            if bucket.len() < 64 {");
+        self.line("                bucket.push(buf);");
+        self.line("            } else {");
+        self.line("                pool.total_bytes = pool.total_bytes.saturating_sub(size);");
+        self.line("            }");
+        self.line("        }");
+        self.line("    });");
+        self.line("}");
+        self.line("fn __boring_wgpu_alloc_buf(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> std::sync::Arc<__BoringWgpuBuf> {");
+        self.line("    let usage_bits = usage.bits();");
+        self.line("    let cached = __BORING_WGPU_BUF_POOL.with(|p| {");
+        self.line("        let mut pool = p.borrow_mut();");
+        self.line("        let buf = pool.free.get_mut(&(size, usage_bits)).and_then(|v| v.pop());");
+        self.line("        if buf.is_some() { pool.total_bytes = pool.total_bytes.saturating_sub(size); }");
+        self.line("        buf");
+        self.line("    });");
+        self.line("    let buf = cached.unwrap_or_else(|| device.create_buffer(&wgpu::BufferDescriptor {");
+        self.line("        label: None,");
+        self.line("        size,");
+        self.line("        usage,");
+        self.line("        mapped_at_creation: false,");
+        self.line("    }));");
+        self.line("    std::sync::Arc::new(__BoringWgpuBuf { buf: Some(buf), size, usage_bits })");
         self.line("}");
         self.line("fn __boring_params_slab_buf(device: &wgpu::Device) -> std::sync::Arc<wgpu::Buffer> {");
         self.line("    __BORING_PARAMS_SLAB.with(|s| {");
@@ -320,6 +384,7 @@ impl<'a> HostEmitter<'a> {
         self.line("        if slab.cursor + aligned > slab.cap {");
         self.line("            __boring_wgpu_commit();");
         self.line("            let _ = device.poll(wgpu::MaintainBase::Wait);");
+        self.line("            __boring_wgpu_flush_pool();");
         self.line("            slab.cursor = 0;");
         self.line("        }");
         self.line("        let off = slab.cursor;");
@@ -338,15 +403,16 @@ impl<'a> HostEmitter<'a> {
         self.line("    __boring_wgpu_commit();");
         self.line("    __BORING_WGPU_BATCH_LIMIT.with(|l| l.set(limit.max(1) as usize));");
         self.line("}");
-        self.line("static __BORING_PLACEHOLDER_BUF: std::sync::OnceLock<std::sync::Arc<wgpu::Buffer>> = std::sync::OnceLock::new();");
-        self.line("fn __boring_placeholder_buf(device: &wgpu::Device) -> std::sync::Arc<wgpu::Buffer> {");
+        self.line("static __BORING_PLACEHOLDER_BUF: std::sync::OnceLock<std::sync::Arc<__BoringWgpuBuf>> = std::sync::OnceLock::new();");
+        self.line("fn __boring_placeholder_buf(device: &wgpu::Device) -> std::sync::Arc<__BoringWgpuBuf> {");
         self.line("    std::sync::Arc::clone(__BORING_PLACEHOLDER_BUF.get_or_init(|| {");
-        self.line("        std::sync::Arc::new(device.create_buffer(&wgpu::BufferDescriptor {");
+        self.line("        let buf = device.create_buffer(&wgpu::BufferDescriptor {");
         self.line("            label: None,");
         self.line("            size: 4u64,");
         self.line("            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,");
         self.line("            mapped_at_creation: false,");
-        self.line("        }))");
+        self.line("        });");
+        self.line("        std::sync::Arc::new(__BoringWgpuBuf { buf: Some(buf), size: 0, usage_bits: 0 })");
         self.line("    }))");
         self.line("}");
         if self.has_screen {
@@ -451,7 +517,7 @@ impl<'a> HostEmitter<'a> {
                         // kernel's constructor (an Arc::clone, no data copy) without the
                         // producing kernel instance itself needing to stay alive — see
                         // docs/scoped-access-blocks.md's interprocedural residency case.
-                        self.line(&format!("    {}_buf: std::sync::Arc<wgpu::Buffer>,", f.name));
+                        self.line(&format!("    {}_buf: std::sync::Arc<__BoringWgpuBuf>,", f.name));
                         // A packed-byte-kind field's buffer is padded up to a whole number
                         // of 4-byte words (`round_up_to_word_bytes`), so its wgpu buffer size
                         // no longer determines the real element count -- track it separately
@@ -611,12 +677,7 @@ impl<'a> HostEmitter<'a> {
             if size_expr == "4u64" && matches!(f.qual, GpuQual::Global | GpuQual::ActorGlobal) {
                 self.line(&format!("        let {}_buf = __boring_placeholder_buf(&device);", f.name));
             } else {
-                self.line(&format!("        let {}_buf = std::sync::Arc::new(device.create_buffer(&wgpu::BufferDescriptor {{", f.name));
-                self.line("            label: None,");
-                self.line(&format!("            size: {},", size_expr));
-                self.line(&format!("            usage: {},", usages));
-                self.line("            mapped_at_creation: false,");
-                self.line("        }));");
+                self.line(&format!("        let {}_buf = __boring_wgpu_alloc_buf(&device, {}, {});", f.name, size_expr, usages));
             }
         }
 
@@ -1001,12 +1062,7 @@ impl<'a> HostEmitter<'a> {
                 }
                 self.line("        let needed = needed.max(4);");
                 self.line(&format!("        if self.{}_buf.size() != needed {{", f.name));
-                self.line(&format!("            self.{}_buf = std::sync::Arc::new(self.device.create_buffer(&wgpu::BufferDescriptor {{", f.name));
-                self.line("                label: None,");
-                self.line("                size: needed,");
-                self.line(&format!("                usage: {},", buffer_usages(f)));
-                self.line("                mapped_at_creation: false,");
-                self.line("            }));");
+                self.line(&format!("            self.{}_buf = __boring_wgpu_alloc_buf(&self.device, needed, {});", f.name, buffer_usages(f)));
                 self.line("            self.rebuild_bind_group();");
                 self.line("        }");
                 if packed {
@@ -1028,12 +1084,7 @@ impl<'a> HostEmitter<'a> {
                     self.line(&format!("        let needed = (data.len() * std::mem::size_of::<{}>()) as u64;", host_ty));
                 }
                 self.line(&format!("        if self.{}_buf.size() != needed {{", f.name));
-                self.line(&format!("            self.{}_buf = std::sync::Arc::new(self.device.create_buffer(&wgpu::BufferDescriptor {{", f.name));
-                self.line("                label: None,");
-                self.line("                size: needed,");
-                self.line(&format!("                usage: {},", buffer_usages(f)));
-                self.line("                mapped_at_creation: false,");
-                self.line("            }));");
+                self.line(&format!("            self.{}_buf = __boring_wgpu_alloc_buf(&self.device, needed, {});", f.name, buffer_usages(f)));
                 self.line("            self.rebuild_bind_group();");
                 self.line("        }");
                 if packed {
@@ -1074,7 +1125,7 @@ impl<'a> HostEmitter<'a> {
         self.line("#[allow(dead_code)]");
         self.line("#[derive(Clone)]");
         self.line("pub enum BoringKernelArg<T> {");
-        self.line("    Resident(std::sync::Arc<wgpu::Buffer>, usize),");
+        self.line("    Resident(std::sync::Arc<__BoringWgpuBuf>, usize),");
         self.line("    Host(Vec<T>),");
         self.line("}");
         self.blank();
@@ -1161,10 +1212,12 @@ impl<'a> HostEmitter<'a> {
         self.line("    encoder.copy_buffer_to_buffer(src, 0, &staging, 0, size);");
         self.line("    queue.submit(std::iter::once(encoder.finish()));");
         self.line("    let _ = device.poll(wgpu::MaintainBase::Wait);");
+        self.line("    __boring_wgpu_flush_pool();");
         self.line("    let slice = staging.slice(..);");
         self.line("    let (tx, rx) = std::sync::mpsc::channel();");
         self.line("    slice.map_async(wgpu::MapMode::Read, move |r| { tx.send(r).unwrap(); });");
         self.line("    let _ = device.poll(wgpu::MaintainBase::Wait);");
+        self.line("    __boring_wgpu_flush_pool();");
         self.line("    rx.recv().unwrap().unwrap();");
         self.line("    let data = bytemuck::cast_slice(&staging.slice(..).get_mapped_range()).to_vec();");
         self.line("    staging.unmap();");
@@ -1209,19 +1262,14 @@ impl<'a> HostEmitter<'a> {
         // correctly ordered after whatever wrote the source buffer, and
         // anything reading the new buffer later goes through the existing
         // D2H helper above, which already polls.
-        self.line("fn __boring_gpu_copy_d2d(device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer) -> std::sync::Arc<wgpu::Buffer> {");
+        self.line("fn __boring_gpu_copy_d2d(device: &wgpu::Device, queue: &wgpu::Queue, src: &wgpu::Buffer) -> std::sync::Arc<__BoringWgpuBuf> {");
         self.line("    __boring_wgpu_commit();");
         self.line("    let size = src.size();");
-        self.line("    let dst = device.create_buffer(&wgpu::BufferDescriptor {");
-        self.line("        label: None,");
-        self.line("        size,");
-        self.line("        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,");
-        self.line("        mapped_at_creation: false,");
-        self.line("    });");
+        self.line("    let dst = __boring_wgpu_alloc_buf(device, size, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST);");
         self.line("    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });");
         self.line("    encoder.copy_buffer_to_buffer(src, 0, &dst, 0, size);");
         self.line("    queue.submit(std::iter::once(encoder.finish()));");
-        self.line("    std::sync::Arc::new(dst)");
+        self.line("    dst");
         self.line("}");
         self.blank();
 
@@ -1361,6 +1409,7 @@ impl<'a> HostEmitter<'a> {
             // essentially immediately -- it's here only to rule out adapter/device
             // warm-up timing as a source of flaky early-kernel behavior.
             self.line("    let _ = device.poll(wgpu::MaintainBase::Wait);");
+        self.line("    __boring_wgpu_flush_pool();");
             // Without this, a validation error NOT already inside an explicit
             // push/pop_error_scope pair (e.g. pipeline creation at kernel `new()`
             // time — see `emit_kernel_new`, no error scope wraps it there) hits
@@ -1886,6 +1935,7 @@ impl<'a> HostEmitter<'a> {
         self.line("    });");
         // Defensive: see the non-Screen async_main path for why.
         self.line("    let _ = device.poll(wgpu::MaintainBase::Wait);");
+        self.line("    __boring_wgpu_flush_pool();");
         // See the non-Screen async_main path's identical call for why: reports
         // (instead of panicking on) a validation error not already inside an
         // explicit error scope, e.g. pipeline creation at kernel `new()` time.
