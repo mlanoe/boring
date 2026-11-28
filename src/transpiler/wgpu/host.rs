@@ -276,8 +276,10 @@ impl<'a> HostEmitter<'a> {
         self.line("    cap: u64,");
         self.line("    cursor: u64,");
         self.line("}");
+        self.line("static __BORING_BUF_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);");
         self.line("pub struct __BoringWgpuBuf {");
         self.line("    buf: Option<wgpu::Buffer>,");
+        self.line("    id: u64,");
         self.line("    size: u64,");
         self.line("    usage_bits: u32,");
         self.line("}");
@@ -293,7 +295,7 @@ impl<'a> HostEmitter<'a> {
         self.line("                    let mut pool = p.borrow_mut();");
         self.line("                    if pool.total_bytes + self.size <= 512 * 1024 * 1024 {");
         self.line("                        pool.total_bytes += self.size;");
-        self.line("                        pool.pending.push((buf, self.size, self.usage_bits));");
+        self.line("                        pool.pending.push((buf, self.id, self.size, self.usage_bits));");
         self.line("                    }");
         self.line("                });");
         self.line("            }");
@@ -301,8 +303,8 @@ impl<'a> HostEmitter<'a> {
         self.line("    }");
         self.line("}");
         self.line("struct __BoringWgpuBufPool {");
-        self.line("    free: std::collections::HashMap<(u64, u32), Vec<wgpu::Buffer>>,");
-        self.line("    pending: Vec<(wgpu::Buffer, u64, u32)>,");
+        self.line("    free: std::collections::HashMap<(u64, u32), Vec<(wgpu::Buffer, u64)>> ,");
+        self.line("    pending: Vec<(wgpu::Buffer, u64, u64, u32)>,");
         self.line("    total_bytes: u64,");
         self.line("}");
         self.line("thread_local! {");
@@ -314,15 +316,16 @@ impl<'a> HostEmitter<'a> {
         self.line("        pending: Vec::new(),");
         self.line("        total_bytes: 0,");
         self.line("    });");
+        self.line("    static __BORING_BIND_GROUP_CACHE: std::cell::RefCell<std::collections::HashMap<Vec<u64>, wgpu::BindGroup>> = std::cell::RefCell::new(std::collections::HashMap::new());");
         self.line("}");
         self.line("fn __boring_wgpu_flush_pool() {");
         self.line("    __BORING_WGPU_BUF_POOL.with(|p| {");
         self.line("        let mut pool = p.borrow_mut();");
         self.line("        let pending = std::mem::take(&mut pool.pending);");
-        self.line("        for (buf, size, usage_bits) in pending {");
+        self.line("        for (buf, id, size, usage_bits) in pending {");
         self.line("            let bucket = pool.free.entry((size, usage_bits)).or_default();");
         self.line("            if bucket.len() < 64 {");
-        self.line("                bucket.push(buf);");
+        self.line("                bucket.push((buf, id));");
         self.line("            } else {");
         self.line("                pool.total_bytes = pool.total_bytes.saturating_sub(size);");
         self.line("            }");
@@ -333,17 +336,21 @@ impl<'a> HostEmitter<'a> {
         self.line("    let usage_bits = usage.bits();");
         self.line("    let cached = __BORING_WGPU_BUF_POOL.with(|p| {");
         self.line("        let mut pool = p.borrow_mut();");
-        self.line("        let buf = pool.free.get_mut(&(size, usage_bits)).and_then(|v| v.pop());");
-        self.line("        if buf.is_some() { pool.total_bytes = pool.total_bytes.saturating_sub(size); }");
-        self.line("        buf");
+        self.line("        let entry = pool.free.get_mut(&(size, usage_bits)).and_then(|v| v.pop());");
+        self.line("        if entry.is_some() { pool.total_bytes = pool.total_bytes.saturating_sub(size); }");
+        self.line("        entry");
         self.line("    });");
-        self.line("    let buf = cached.unwrap_or_else(|| device.create_buffer(&wgpu::BufferDescriptor {");
-        self.line("        label: None,");
-        self.line("        size,");
-        self.line("        usage,");
-        self.line("        mapped_at_creation: false,");
-        self.line("    }));");
-        self.line("    std::sync::Arc::new(__BoringWgpuBuf { buf: Some(buf), size, usage_bits })");
+        self.line("    let (buf, id) = cached.unwrap_or_else(|| {");
+        self.line("        let b = device.create_buffer(&wgpu::BufferDescriptor {");
+        self.line("            label: None,");
+        self.line("            size,");
+        self.line("            usage,");
+        self.line("            mapped_at_creation: false,");
+        self.line("        });");
+        self.line("        let id = __BORING_BUF_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);");
+        self.line("        (b, id)");
+        self.line("    });");
+        self.line("    std::sync::Arc::new(__BoringWgpuBuf { buf: Some(buf), id, size, usage_bits })");
         self.line("}");
         self.line("fn __boring_params_slab_buf(device: &wgpu::Device) -> std::sync::Arc<wgpu::Buffer> {");
         self.line("    __BORING_PARAMS_SLAB.with(|s| {");
@@ -412,7 +419,7 @@ impl<'a> HostEmitter<'a> {
         self.line("            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,");
         self.line("            mapped_at_creation: false,");
         self.line("        });");
-        self.line("        std::sync::Arc::new(__BoringWgpuBuf { buf: Some(buf), size: 0, usage_bits: 0 })");
+        self.line("        std::sync::Arc::new(__BoringWgpuBuf { buf: Some(buf), id: 0, size: 0, usage_bits: 0 })");
         self.line("    }))");
         self.line("}");
         if self.has_screen {
@@ -988,6 +995,14 @@ impl<'a> HostEmitter<'a> {
         self.line("    }");
         self.line("    fn ensure_bind_group(&self) {");
         self.line("        if self.bind_group.borrow().is_some() { return; }");
+        let key_parts: Vec<String> = std::iter::once("std::sync::Arc::as_ptr(&self.pipeline) as u64".to_string())
+            .chain(buf_fields.iter().map(|f| format!("self.{}_buf.id", f.name)))
+            .collect();
+        self.line(&format!("        let __bg_key = vec![{}];", key_parts.join(", ")));
+        self.line("        if let Some(bg) = __BORING_BIND_GROUP_CACHE.with(|c| c.borrow().get(&__bg_key).cloned()) {");
+        self.line("            *self.bind_group.borrow_mut() = Some(bg);");
+        self.line("            return;");
+        self.line("        }");
         self.line("        let mut entries: Vec<wgpu::BindGroupEntry> = Vec::new();");
         for (i, f) in buf_fields.iter().enumerate() {
             self.line(&format!(
@@ -1006,6 +1021,11 @@ impl<'a> HostEmitter<'a> {
         self.line("            label: None,");
         self.line("            layout: &self.pipeline.get_bind_group_layout(0),");
         self.line("            entries: &entries,");
+        self.line("        });");
+        self.line("        __BORING_BIND_GROUP_CACHE.with(|c| {");
+        self.line("            let mut map = c.borrow_mut();");
+        self.line("            if map.len() >= 2048 { map.clear(); }");
+        self.line("            map.insert(__bg_key, bg.clone());");
         self.line("        });");
         self.line("        *self.bind_group.borrow_mut() = Some(bg);");
         self.line("    }");

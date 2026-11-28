@@ -3220,8 +3220,8 @@ fn collect_shuffle_types_expr(
 
 fn map_builtin_fn(name: &str) -> String {
     match name {
-        "int"     => "i32".into(),
-        "uint"    => "u32".into(),
+        "int" | "int32" | "i32"   => "i32".into(),
+        "uint" | "uint32" | "u32" => "u32".into(),
         "float"   => "f32".into(),
         // `float32(...)` casts: same f32 target as the bare `float` cast above —
         // WGSL has only one float width. `float64(...)` has no representation at
