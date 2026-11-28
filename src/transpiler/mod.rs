@@ -3136,20 +3136,28 @@ impl Transpiler {
             self.line("use bevy::sprite::Anchor;");
             self.line("pub type Camera2D = Camera2d;");
             self.line("pub type Camera3D = Camera3d;");
-            if !self.ecs_context_resource_types.is_empty() {
-                self.blank();
-                self.line("pub struct EcsContext<'a> {");
-                let res_types = self.ecs_context_resource_types.clone();
-                for res_type in &res_types {
-                    let snake = camel_to_snake(res_type);
-                    if self.ecs_context_mut_resource_types.contains(res_type) {
-                        self.line(&format!("    pub {}: &'a mut {},", snake, res_type));
-                    } else {
-                        self.line(&format!("    pub {}: &'a {},", snake, res_type));
-                    }
+        }
+        // The `EcsContext<'a>` bundling struct (ambient resource access for a non-system
+        // helper function called from inside a system — e.g. `step_thread`) is backend-
+        // agnostic: its fields are always plain `&'a T`/`&'a mut T` borrows of whatever
+        // resource type `T` is, never a Bevy-specific `Res<T>`/`ResMut<T>` wrapper either
+        // way. Only the *call-site* argument construction differs by backend (see
+        // `emit_ecs_context_arg`, which derefs `Res<T>`/`ResMut<T>` for Bevy but passes a
+        // plain owned local straight through for Boring) — the struct definition itself is
+        // identical, so it must be emitted for both, not gated to `EcsBackend::Bevy` alone.
+        if program_uses_ecs(program) && !self.ecs_context_resource_types.is_empty() {
+            self.blank();
+            self.line("pub struct EcsContext<'a> {");
+            let res_types = self.ecs_context_resource_types.clone();
+            for res_type in &res_types {
+                let snake = camel_to_snake(res_type);
+                if self.ecs_context_mut_resource_types.contains(res_type) {
+                    self.line(&format!("    pub {}: &'a mut {},", snake, res_type));
+                } else {
+                    self.line(&format!("    pub {}: &'a {},", snake, res_type));
                 }
-                self.line("}");
             }
+            self.line("}");
         }
         if matches!(self.config.threading, ThreadingMode::Single) && self.uses_local_channel.get() {
             self.line("use local_channel;");
@@ -5630,6 +5638,16 @@ impl Transpiler {
                     self.user_types.insert(e.name.clone());
                     if e.protocols.iter().any(|p| p == "Resource") {
                         self.register_resource_type(&e.name);
+                    }
+                    // Enum-typed component (e.g. a Bevy-shaped `Visibility`-style enum
+                    // declared `enum X as Component:`) — same registration a `@component`
+                    // struct/data gets just above, needed for query/`where`-filter
+                    // matching and `@require` to recognize this type as a component at
+                    // all. See the matching `impl Component for` emission in
+                    // `emit_struct.rs`'s `emit_enum` for why this needs its own path
+                    // rather than reusing `StructDecl::is_component`.
+                    if e.protocols.iter().any(|p| p == "Component") {
+                        self.ecs_component_types.insert(e.name.clone());
                     }
                 }
                 Item::Let(l) if l.is_resource => {

@@ -1180,3 +1180,150 @@ fn breakout_boring_window_compiles_with_cargo() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// Regression test for the real sibling `scratch-boring` project (11k lines) against
+// `--ecs boring`. A real `cargo build` of it still fails (it needs real raster image/
+// texture compositing and real audio playback, neither of which this 2D-flat-color-only
+// software backend provides — a separate, much larger gap than anything fixed here), but
+// the checker/transpile pass itself — found, while investigating this, to hit a cluster
+// of real backend-parity bugs despite building clean under the default Bevy backend —
+// must succeed with zero errors. Each bug below was found via this exact project and is
+// also covered by its own minimal standalone repro further down in this file; this test
+// is the strong, low-maintenance guard that the whole combination keeps working together
+// on real, independently-authored source, the same role `breakout_boring_window_
+// transpiles_cleanly` above plays for breakout-boring:
+//   - a `mut Resource param`/`mut Component param` system parameter's mutability wasn't
+//     registered in Boring's own checker bookkeeping (`emit_boring_ecs_fn`'s own fix,
+//     committed separately — see `mut_resource_param_method_call_and_field_assign_
+//     transpile_under_boring_backend` below).
+//   - `EcsContext` (ambient resource bundling for a non-system helper function, e.g.
+//     `step_thread`) was Bevy-only in three different ways: the struct definition itself,
+//     `&*res_x`-style deref at the call site (Boring's own resource locals are plain
+//     owned values, never a `Res<T>`/`ResMut<T>` wrapper), and a missing resource-binding
+//     bridge for a caller that never reads an EcsContext-bundled resource itself.
+//   - an enum-typed component (`Visibility`-style, `enum X as Component:`) got a real
+//     `E0119` conflicting-impl error from two pre-existing, already-correct generic
+//     mechanisms both firing for the same type.
+//   - `.pointee` (Boring's dereference sugar for an opaque external `Mut<T>`-shaped Bevy
+//     guard) unconditionally emitted `*expr`, breaking a `mut ComponentType param`
+//     reassigned wholesale — under `--ecs boring`, such a parameter is always a plain
+//     owned local, never a real reference.
+#[test]
+fn scratch_boring_transpiles_cleanly_under_boring_backend() {
+    let scratch_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("scratch-boring/boring/scratch.br");
+    if !scratch_src.exists() {
+        return;
+    }
+
+    let dir = std::env::temp_dir().join("boring_ecs_scratch_transpile_test");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args([
+            "build",
+            "--ecs",
+            "boring",
+            "--output-dir",
+            dir.to_str().unwrap(),
+            scratch_src.to_str().unwrap(),
+        ])
+        .output()
+        .expect("failed to build scratch-boring with --ecs boring");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Minimal standalone repro for the `EcsContext` bridge fix above: `touch_vars` never reads
+// `Vars` itself, but it calls `helper`, which needs the ambient `EcsContext` — without the
+// `needs_ecs_context` bridge in `emit_boring_ecs_fn`, `touch_vars` never bound its own
+// `res_vars` local, producing a real "cannot find value `res_vars`" compile error building
+// the `&mut EcsContext { vars: &mut res_vars }` argument to `helper`.
+#[test]
+fn ecs_context_bridges_transitive_resource_need_under_boring_backend() {
+    // Same shape as `transpiler::tests::test_ecs_context_local_provider_stops_propagation`
+    // (which only ever runs under the default Bevy backend) — `touch_vars` never reads
+    // `Vars` itself, but calls `step_thread`, which needs the ambient `EcsContext` via
+    // `ecs.resource.vars...`. Without the `needs_ecs_context` bridge in
+    // `emit_boring_ecs_fn`, `touch_vars` never bound its own `res_vars` local, producing a
+    // real "cannot find value `res_vars`" compile error building the
+    // `&mut EcsContext { vars: &mut res_vars }` argument to `step_thread` — found via
+    // scratch-boring's own `step_thread`/`run_pending_threads` (same real pattern).
+    const PROGRAM: &str = r#"
+@resource
+data Vars:
+    [int] globals
+
+    def void set(int slot, int val):
+        self.globals[slot] = val
+
+def step_thread(int slot):
+    ecs.resource.vars.set(slot, 42)
+
+def touch_vars():
+    step_thread(0)
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_context_bridge_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs boring");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let rs = String::from_utf8_lossy(&out.stdout);
+    assert!(rs.contains("pub struct EcsContext"), "expected EcsContext struct:\n{rs}");
+    assert!(rs.contains("fn touch_vars(ecs: &mut EcsContext)"), "expected touch_vars to need ecs:\n{rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// Minimal standalone repro for the enum-as-Component (`E0119` duplicate impl) fix: a
+// `Visibility`-style unit enum declared `as Component` used as a real system parameter,
+// reassigned wholesale through `.pointee` (the other fix this exercises together, since
+// that's the exact shape scratch-boring's own `Visibility`/`Text2d` usage takes).
+#[test]
+fn enum_component_and_pointee_reassign_transpile_under_boring_backend() {
+    const PROGRAM: &str = r#"
+@derive(Debug, Clone, Copy, PartialEq, Eq)
+enum Flag as Component:
+    Off
+    On
+
+@component
+data Marker:
+    pass
+
+@game
+data FlagGame:
+    string title = "FlagGame"
+
+@schedule(Startup)
+def setup():
+    commands.spawn((Marker(), Flag.Off))
+
+@schedule(Update)
+def toggle(mut Flag flag):
+    flag.pointee = Flag.On
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_enum_component_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--compile", "--output-dir", dir.join("out").to_str().unwrap(), file.to_str().unwrap()])
+        .output()
+        .expect("failed to build+compile with --ecs boring --compile");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

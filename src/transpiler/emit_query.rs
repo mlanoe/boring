@@ -1537,7 +1537,7 @@ impl Transpiler {
         }
         crate::transpiler::helpers::collect_local_decl_names(&f.body, &mut local_vars);
 
-        let usage = scan_ambient_usage(
+        let mut usage = scan_ambient_usage(
             &f.body,
             &self.ecs_resource_vars,
             &self.ecs_resource_info,
@@ -1546,6 +1546,46 @@ impl Transpiler {
             &self.fn_ecs_usage,
             &local_vars,
         );
+
+        // Mirror the Bevy-path `emit_ecs_fn`'s own `query_needs_ecs_context` bridge
+        // (a few hundred lines above this function): a system that calls a helper
+        // function needing the ambient `EcsContext` (e.g. `step_thread`) must itself
+        // bind every `EcsContext`-bundled resource as a local, even when its own body
+        // never reads/writes one of them directly — `emit_ecs_context_arg` unconditionally
+        // references every `self.ecs_context_resource_types` entry by its `res_<name>`
+        // local when building the `&mut EcsContext { ... }` argument. Without this, such
+        // a resource's binding is silently skipped here (the plain `scan_ambient_usage`
+        // scan above has no way to see a transitive need like this), producing a real
+        // "cannot find value `res_<name>`" compile error under `--ecs boring` only.
+        let needs_ecs_context = {
+            let mut needs = false;
+            let mut on_callee = |e: &mut Expr| {
+                if let ExprKind::Call(callee, _) = &e.kind {
+                    if let ExprKind::Var(callee_name) = &callee.kind {
+                        if self.fns_needing_ecs_context.contains(callee_name) {
+                            needs = true;
+                        }
+                    }
+                } else if let ExprKind::Pipe(_, name, _) = &e.kind {
+                    if self.fns_needing_ecs_context.contains(name) {
+                        needs = true;
+                    }
+                }
+            };
+            let mut on_stmt = |_s: &mut Stmt| {};
+            let mut body_clone = f.body.clone();
+            Walker { expr: &mut on_callee, stmt: &mut on_stmt }.stmts(&mut body_clone);
+            needs
+        };
+        if needs_ecs_context {
+            for r in &self.ecs_context_resource_types {
+                if self.ecs_context_mut_resource_types.contains(r) {
+                    record_res_mut(r, &mut usage, &self.ecs_resource_info);
+                } else {
+                    record_res_read(r, &mut usage, &self.ecs_resource_info);
+                }
+            }
+        }
 
         let custom = scan_custom_ecs(&f.body);
         let is_custom_query = !custom.fetches.is_empty() || !custom.for_loops.is_empty();

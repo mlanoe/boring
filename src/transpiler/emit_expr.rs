@@ -2966,9 +2966,27 @@ impl Transpiler {
                     .map(|fields| fields.iter().any(|(fname, _)| fname == "pointee"))
                     .unwrap_or(false))
                 .unwrap_or(false);
-            if !has_real_field {
+            // Under `--ecs boring`, a component/resource system parameter (or `self`) is
+            // ALWAYS bound to a plain owned local (`emit_boring_ecs_fn` fetches it from the
+            // World by value — never a real Rust reference, unlike Bevy's `Query<&mut T>` /
+            // `Mut<T>`/`Single<T>` guards, which really do need `.pointee`'s `*expr` to
+            // reassign). Source written against the Bevy shape (e.g. `mut Text2d text2d`
+            // reassigned wholesale as `text2d.pointee = Text2d.new(...)`, the same `.pointee`
+            // convention `TextRef` above exists for) hits a real E0614 "cannot be
+            // dereferenced" under the Boring backend without this — found via
+            // scratch-boring's own port. `TextRef.pointee` itself is unaffected (it's a
+            // real field, `has_real_field` is already true for it, this check is never
+            // reached).
+            let is_boring_ecs_owned_local = self.in_ecs_query
+                && self.config.ecs_backend == EcsBackend::Boring
+                && matches!(&obj.kind, ExprKind::Var(v) if v == "self_" || v == "self"
+                    || (self.known_local_vars.contains(v.as_str()) && self.var_struct_types.contains_key(v.as_str())));
+            if !has_real_field && !is_boring_ecs_owned_local {
                 let obj_s = self.emit_expr(obj);
                 return format!("*{}", obj_s);
+            }
+            if !has_real_field && is_boring_ecs_owned_local {
+                return self.emit_expr(obj);
             }
         }
         // GPU targets only (see emit_kernel.rs): reading a `'unified`/`'global`
@@ -5820,6 +5838,13 @@ impl Transpiler {
 
     pub(crate) fn emit_ecs_context_arg(&self) -> Option<String> {
         if self.in_ecs_query {
+            // Under Bevy, `param_name` is itself a `Res<T>`/`ResMut<T>` system parameter —
+            // `&*`/`&mut *` derefs through the wrapper to reach the `&T`/`&mut T` EcsContext
+            // wants. Under the Boring backend (`emit_boring_ecs_fn`), the same `param_name`
+            // is already a plain owned `T` local (no wrapper to deref), so the extra `*`
+            // there is a real E0614 "cannot be dereferenced" compile error — a plain
+            // `&`/`&mut` is both correct and sufficient.
+            let deref = if self.config.ecs_backend == crate::transpiler::EcsBackend::Boring { "" } else { "*" };
             let mut fields = Vec::new();
             for res_type in &self.ecs_context_resource_types {
                 let snake = camel_to_snake(res_type);
@@ -5828,9 +5853,9 @@ impl Transpiler {
                     None => format!("res_{}", snake),
                 };
                 if self.ecs_context_mut_resource_types.contains(res_type) {
-                    fields.push(format!("{}: &mut *{}", snake, param_name));
+                    fields.push(format!("{}: &mut {}{}", snake, deref, param_name));
                 } else {
-                    fields.push(format!("{}: &*{}", snake, param_name));
+                    fields.push(format!("{}: &{}{}", snake, deref, param_name));
                 }
             }
             Some(format!("&mut EcsContext {{ {} }}", fields.join(", ")))

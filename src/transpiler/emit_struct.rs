@@ -334,7 +334,7 @@ impl Transpiler {
                         || s.is_component
                         || s.protocols.iter().any(|p| p == "Resource" || p == "Component")
                         || s.name.starts_with("Handle_")
-                        || matches!(s.name.as_str(), "Vec2" | "Vec3" | "Color" | "Mesh" | "AudioSource"))));
+                        || matches!(s.name.as_str(), "Vec2" | "Vec3" | "Color" | "Mesh" | "AudioSource" | "Quat"))));
             // A function-typed field is an `Rc<RefCell<dyn FnMut..>>`/`Rc<dyn Fn..>` handle: `Clone`
             // works (shared handle), but `dyn FnMut` has no `Debug`/`PartialEq`/`Default`.
             let has_fn_field = s.fields.iter().any(|f| self.resolve_fn_field_type(&f.ty).is_some() || self.resolve_opt_fn_field_type(&f.ty).is_some() || self.resolve_fn_coll_field_type(&f.ty).is_some());
@@ -867,6 +867,15 @@ impl Transpiler {
                 self.blank();
                 self.line("impl Vec2 { pub const ONE: Vec2 = Vec2 { x: 1.0, y: 1.0 }; }");
                 self.line("impl std::ops::Mul<f32> for Vec2 { type Output = Vec2; fn mul(self, rhs: f32) -> Vec2 { Vec2 { x: self.x * rhs, y: self.y * rhs } } }");
+            }
+            // `Transform.IDENTITY` (no parens — a bare associated constant, not a type
+            // method call) is real Bevy spelling used directly by sibling projects (e.g.
+            // `scratch-boring/boring/scratch.br`'s `commands.spawn((Transform.IDENTITY, ...))`).
+            // Hardcoded the same way as `Vec2::ONE` just above: `rotation`/`scale` as
+            // identity values, matching real Bevy's own `Transform::IDENTITY`.
+            if s.name == "Transform" {
+                self.blank();
+                self.line("impl Transform { pub const IDENTITY: Transform = Transform { translation: Vec3 { x: 0.0, y: 0.0, z: 0.0 }, rotation: Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, scale: Vec3 { x: 1.0, y: 1.0, z: 1.0 } }; }");
             }
             if matches!(s.name.as_str(), "Handle" | "Assets" | "MeshMaterial2d") && !s.type_params.is_empty() {
                 let tp = &s.type_params[0];
@@ -3023,11 +3032,33 @@ impl Transpiler {
         if self.config.ecs_backend == EcsBackend::Boring && self.downcast_traits.contains("Resource") && is_unit_enum && e.type_params.is_empty() && !e.variants.is_empty() && e.name != "Schedule" {
             self.blank();
             self.line(&format!("impl Resource for {} {{}}", e.name));
-            self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", e.name));
+            // Skip this hand-rolled `BoringAnyCast` line when the enum ALSO really conforms
+            // to some other downcastable trait (e.g. a `Visibility`-style enum declared
+            // `enum X as Component:`, which is a unit enum too) — `emit_any_cast_impl`
+            // (`emit_top.rs`'s `Item::Enum` arm, called right after this whole function
+            // returns) already emits one generically for any such type, and firing both is
+            // a real `E0119` conflicting-impl error (found via scratch-boring's own
+            // `Visibility` port). This broad "every unit enum is Resource-downcastable"
+            // fallback predates that case entirely — every other unit enum (`KeyCode`,
+            // `PositionType`, …) has no other real protocol, so `all_traits_of` is empty
+            // for them and this line stays their only `BoringAnyCast` source, unchanged.
+            if !self.type_traits.all_traits_of(&e.name).iter().any(|t| self.downcast_traits.contains(t)) {
+                self.line(&format!("impl BoringAnyCast for {} {{ fn boring_as_any(&self) -> &dyn std::any::Any {{ self }} }}", e.name));
+            }
             if !e.attrs.iter().any(|a| a.name == "derive" && a.args.iter().any(|x| x == "Default")) {
                 self.line(&format!("impl Default for {} {{ fn default() -> Self {{ {}::{} }} }}", e.name, e.name, e.variants[0].name));
             }
         }
+        // NOTE: an enum-typed ECS component (e.g. a Bevy-shaped `Visibility`-style enum
+        // declared `enum X as Component:`) needs no dedicated emission here at all — both
+        // `impl Component for X { }` (the `proto_impl_names` loop a few lines up already
+        // emits this unconditionally for any header-declared protocol, structs and enums
+        // alike) and `impl BoringAnyCast for X { }` (`emit_any_cast_impl`, called
+        // unconditionally for every struct/enum right after this function returns — see
+        // `emit_top.rs`'s `Item::Enum` arm) are already handled generically. An earlier
+        // version of this fix duplicated both here, which produced a real `E0119`
+        // conflicting-impl error (found via scratch-boring's own `Visibility` port) against
+        // those two existing mechanisms.
 
         self.self_type = prev;
     }

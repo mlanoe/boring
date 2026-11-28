@@ -102,8 +102,27 @@ pub struct Color:
     type req Color black():
         Color(r = 0.0, g = 0.0, b = 0.0, a = 1.0)
 
+# Headless stand-in for Bevy's `Quat` — just enough for a 2D game's Z-axis
+# sprite rotation (`Transform.rotation = Quat.from_rotation_z(radians)`,
+# the only rotation construction a 2D-only project needs); a real 3D quaternion
+# (arbitrary-axis rotation/composition) is out of scope for this 2D-only
+# software backend, same as the rest of the 3D API surface (`Mesh3d`,
+# `StandardMaterial`, etc.) — see docs/ecs.md's "ECS Backends" section.
+pub struct Quat:
+    pub var float32 x = 0.0
+    pub var float32 y = 0.0
+    pub var float32 z = 0.0
+    pub var float32 w = 1.0
+
+    type req Quat fromRotationZ(float32 radians):
+        Quat(x = 0.0, y = 0.0, z = (radians / 2.0).sin(), w = (radians / 2.0).cos())
+
+    type req Quat from_rotation_z(float32 radians):
+        Quat(x = 0.0, y = 0.0, z = (radians / 2.0).sin(), w = (radians / 2.0).cos())
+
 pub struct Transform as Component:
     pub var mut Vec3 translation = Vec3(x = 0.0, y = 0.0, z = 0.0)
+    pub var mut Quat rotation = Quat(x = 0.0, y = 0.0, z = 0.0, w = 1.0)
     pub var mut Vec3 scale = Vec3(x = 1.0, y = 1.0, z = 1.0)
 
     type req Transform fromXyz(float32 x, float32 y, float32 z):
@@ -124,16 +143,41 @@ pub struct Transform as Component:
     type req Transform from_translation(Vec3 t):
         Transform(translation = t, scale = Vec3(x = 1.0, y = 1.0, z = 1.0))
 
+pub struct Image:
+    # Minimal headless stand-in: real raster storage/`Assets<Image>::get_mut`
+    # pixel-buffer access (e.g. `scratch-boring/boring/pen.br`'s pen-canvas
+    # drawing) is a separate, larger follow-up — see this file's own
+    # "Headless Asset, Mesh, Audio, and UI Stubs" section comment. This exists
+    # only so `Handle<Image>`/`Assets<Image>`/`Sprite.image`/`Image.new_fill`
+    # type-check and a program compiles; it carries no real pixel data yet.
+    pub int width = 0
+    pub int height = 0
+
+    type req Image newFill(Extent3d size, TextureDimension dimension, [uint8] pixel, TextureFormat format, RenderAssetUsages asset_usage):
+        Image(width = size.width as int, height = size.height as int)
+
+    type req Image new_fill(Extent3d size, TextureDimension dimension, [uint8] pixel, TextureFormat format, RenderAssetUsages asset_usage):
+        Image(width = size.width as int, height = size.height as int)
+
 @require(Transform)
 pub struct Sprite as Component:
     pub var mut Color color = Color(r = 1.0, g = 1.0, b = 1.0, a = 1.0)
     pub var mut Vec2? custom_size = nil
+    pub var mut Handle<Image> image = Handle<Image>(id = 0)
+    pub var bool flip_x = false
+    pub var bool flip_y = false
 
     type req Sprite fromColor(Color c, Vec2 size):
         Sprite(color = c, custom_size = size)
 
     type req Sprite from_color(Color c, Vec2 size):
         Sprite(color = c, custom_size = size)
+
+    type req Sprite fromImage(Handle<Image> h):
+        Sprite(image = h)
+
+    type req Sprite from_image(Handle<Image> h):
+        Sprite(image = h)
 
 @require(Transform)
 pub struct Camera2d as Component:
@@ -149,8 +193,17 @@ pub struct Camera3d as Component:
 pub struct Camera3D as Component:
     pass
 
-pub struct Visibility as Component:
-    pub var bool visible = true
+@derive(Debug, Clone, Copy, PartialEq, Eq)
+pub enum Visibility as Component:
+    Inherited
+    Hidden
+    Visible
+
+    type req Visibility default():
+        Visibility.Inherited
+
+pub struct Window as Component:
+    pub string title = ""
 
 # ── Ambient Resources: Time & ButtonInput ─────────────────────────────────────
 
@@ -189,10 +242,48 @@ pub enum KeyCode:
     Space
     Escape
     Enter
-    KeyW
+    Backspace
+    Tab
     KeyA
-    KeyS
+    KeyB
+    KeyC
     KeyD
+    KeyE
+    KeyF
+    KeyG
+    KeyH
+    KeyI
+    KeyJ
+    KeyK
+    KeyL
+    KeyM
+    KeyN
+    KeyO
+    KeyP
+    KeyQ
+    KeyR
+    KeyS
+    KeyT
+    KeyU
+    KeyV
+    KeyW
+    KeyX
+    KeyY
+    KeyZ
+    Digit0
+    Digit1
+    Digit2
+    Digit3
+    Digit4
+    Digit5
+    Digit6
+    Digit7
+    Digit8
+    Digit9
+    ShiftLeft
+    ShiftRight
+    ControlLeft
+    ControlRight
 
     req string keyName():
         match self:
@@ -203,10 +294,48 @@ pub enum KeyCode:
             Space: "Space"
             Escape: "Escape"
             Enter: "Enter"
-            KeyW: "KeyW"
+            Backspace: "Backspace"
+            Tab: "Tab"
             KeyA: "KeyA"
-            KeyS: "KeyS"
+            KeyB: "KeyB"
+            KeyC: "KeyC"
             KeyD: "KeyD"
+            KeyE: "KeyE"
+            KeyF: "KeyF"
+            KeyG: "KeyG"
+            KeyH: "KeyH"
+            KeyI: "KeyI"
+            KeyJ: "KeyJ"
+            KeyK: "KeyK"
+            KeyL: "KeyL"
+            KeyM: "KeyM"
+            KeyN: "KeyN"
+            KeyO: "KeyO"
+            KeyP: "KeyP"
+            KeyQ: "KeyQ"
+            KeyR: "KeyR"
+            KeyS: "KeyS"
+            KeyT: "KeyT"
+            KeyU: "KeyU"
+            KeyV: "KeyV"
+            KeyW: "KeyW"
+            KeyX: "KeyX"
+            KeyY: "KeyY"
+            KeyZ: "KeyZ"
+            Digit0: "Digit0"
+            Digit1: "Digit1"
+            Digit2: "Digit2"
+            Digit3: "Digit3"
+            Digit4: "Digit4"
+            Digit5: "Digit5"
+            Digit6: "Digit6"
+            Digit7: "Digit7"
+            Digit8: "Digit8"
+            Digit9: "Digit9"
+            ShiftLeft: "ShiftLeft"
+            ShiftRight: "ShiftRight"
+            ControlLeft: "ControlLeft"
+            ControlRight: "ControlRight"
 
 pub struct ButtonInput as Resource:
     var mut {string} held = {}
@@ -287,8 +416,8 @@ pub struct AudioPlayer as Component:
 pub struct AssetServer as Resource:
     var int next_handle = 1
 
-    req Handle<AudioSource> load(string path):
-        Handle<AudioSource>(id = 1)
+    req Handle<T> load<T>(string path):
+        Handle<T>(id = 1)
 
 pub struct Mesh:
     pub int kind = 0
@@ -358,6 +487,81 @@ pub struct TextRef:
 pub struct TextUiWriter as Resource:
     def TextRef text(Entity e, int index):
         TextRef(pointee = "")
+
+# World-space text (as opposed to `Text`/screen-space UI text above) — a plain
+# `Component`, matching real Bevy's `Text2d` shape closely enough for a
+# headless/2D-only project (no font-metrics-driven layout here).
+pub struct Text2d as Component:
+    pub var string value = ""
+
+    pub type req Text2d new(string s):
+        Text2d(value = s)
+
+# Sprite/`Text2d` anchor point, real Bevy's `bevy_sprite::Anchor` (a thin
+# `Vec2` wrapper: (0,0) = center, (0,-1) = top edge, etc.) — headless stand-in,
+# no effect on the 2D software renderer yet (flat-color rects only, see
+# `Sprite`'s own doc comment).
+pub struct Anchor as Component:
+    pub Vec2 value = Vec2(x = 0.0, y = 0.0)
+
+    type req Anchor new(Vec2 v):
+        Anchor(value = v)
+
+# ── Headless Audio Config Stubs (no real playback — see AudioPlayer above) ───
+
+pub struct Volume:
+    pub var float32 value = 1.0
+
+    type req Volume linear(float32 v):
+        Volume(value = v)
+
+pub struct PlaybackSettings:
+    pub var float32 volume = 1.0
+    pub var float32 speed = 1.0
+    pub var bool spatial = false
+
+    type req PlaybackSettings default():
+        PlaybackSettings(volume = 1.0, speed = 1.0, spatial = false)
+
+    req PlaybackSettings withVolume(Volume v):
+        PlaybackSettings(volume = v.value, speed = speed, spatial = spatial)
+
+    req PlaybackSettings with_volume(Volume v):
+        PlaybackSettings(volume = v.value, speed = speed, spatial = spatial)
+
+    req PlaybackSettings withSpeed(float32 s):
+        PlaybackSettings(volume = volume, speed = s, spatial = spatial)
+
+    req PlaybackSettings with_speed(float32 s):
+        PlaybackSettings(volume = volume, speed = s, spatial = spatial)
+
+pub struct SpatialListener as Component:
+    pub float32 gap = 4.0
+
+    type req SpatialListener new(float32 gap):
+        SpatialListener(gap = gap)
+
+# ── Headless Render-Asset Config Stubs (no real GPU upload — see Image above) ─
+
+pub struct Extent3d:
+    pub var uint32 width = 0
+    pub var uint32 height = 0
+    pub var uint32 depth_or_array_layers = 1
+
+pub enum TextureDimension:
+    D1
+    D2
+    D3
+
+pub enum TextureFormat:
+    Rgba8UnormSrgb
+    Rgba8Unorm
+
+pub struct RenderAssetUsages:
+    pub int bits = 0
+
+    type req RenderAssetUsages default():
+        RenderAssetUsages(bits = 0)
 
 # ── 2D Software Framebuffer (pure Boring) ─────────────────────────────────────
 
