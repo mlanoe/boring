@@ -366,7 +366,7 @@ impl Transpiler {
                 // `Eq + Hash` too when every field supports them, so the struct can be a set
                 // element / dict key (`{Key}`, `{Key = V}` → `HashSet<Key>` / `HashMap<Key, V>`).
                 if names.iter().any(|n| n == "PartialEq")
-                    && !(self.config.ecs_backend == EcsBackend::Boring && s.name == "Assets")
+                    && (self.config.ecs_backend != EcsBackend::Boring || s.name != "Assets")
                     && !s.fields.iter().any(|f| f.transient)
                     && !s.fields.iter().any(|f| self.field_is_lock_handle(&s.name, &f.name))
                     // managed single-thread `T'owned` is a `RefCell<T>`: `PartialEq` but no `Hash`.

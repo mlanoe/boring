@@ -643,7 +643,7 @@ impl Transpiler {
                 order.push(u);
                 for &v in &adj[u] { in_deg[v] -= 1; }
             }
-            for i in 0..n { if !visited[i] { order.push(i); } }
+            for (i, &seen) in visited.iter().enumerate().take(n) { if !seen { order.push(i); } }
             let mut opts: Vec<Option<BoringSystemEntry>> = systems.into_iter().map(Some).collect();
             order.into_iter().filter_map(|i| opts[i].take()).collect()
         };
@@ -750,7 +750,7 @@ impl Transpiler {
         for ev in &obs_events {
             self.line(&format!("pub fn __boring_trigger_{ev}(__world: &mut World, __event: &{ev}) {{"));
             self.indent += 1;
-            self.line(&format!("let __trigger = On {{ event: __event.clone() }};"));
+            self.line("let __trigger = On { event: __event.clone() };");
             if let Some(fns) = observers.get(ev) {
                 for fn_name in fns {
                     self.line(&format!("{fn_name}(__world, &__trigger);"));

@@ -13,6 +13,9 @@ use super::*;
 use super::Transpiler;
 use super::helpers::*;
 
+/// One match arm as seen by `ref_match_plan`: patterns, guard, block body, expression body.
+pub(crate) type RefMatchArm<'a> = (&'a [Pattern], Option<&'a Expr>, &'a [Stmt], Option<&'a Expr>);
+
 /// How a nested-variant sub-pattern's temp binding must be dereferenced before the inner
 /// `match` can see through it — see `Transpiler::rewrite_boxed_nested_variant`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1009,7 +1012,7 @@ impl Transpiler {
     pub(crate) fn ref_match_plan(
         &self,
         subject: &Expr,
-        arms: &[(&[Pattern], Option<&Expr>, &[Stmt], Option<&Expr>)],
+        arms: &[RefMatchArm<'_>],
     ) -> Option<std::collections::HashSet<String>> {
         let (base, field) = self.ref_match_root(subject)?;
         fn shape_ok(p: &Pattern, top: bool) -> bool {
@@ -1073,11 +1076,8 @@ impl Transpiler {
                 ExprKind::MethodCall(o, _, _) if matches!(&o.kind, ExprKind::Var(v) if *v == base) => touched.set(true),
                 ExprKind::Assign(t, _) | ExprKind::QuestionAssign(t, _) => {
                     let mut r = t.as_ref();
-                    loop {
-                        match &r.kind {
-                            ExprKind::Field(o, _) | ExprKind::Index(o, _) => r = o,
-                            _ => break,
-                        }
+                    while let ExprKind::Field(o, _) | ExprKind::Index(o, _) = &r.kind {
+                        r = o;
                     }
                     if matches!(&r.kind, ExprKind::Var(v) if *v == base) { touched.set(true); }
                 }
@@ -1457,7 +1457,7 @@ impl Transpiler {
         // A payload-binding match over a direct field or a local that would otherwise be
         // cloned: borrow it instead when `ref_match_plan` proves it safe (`&Pat(ref x)`).
         let ref_plan = if arms_bind_payload && !subject_is_exempt_special_form && !Self::subject_text_blocks_ref_match(&subj_raw) {
-            let arm_parts: Vec<(&[Pattern], Option<&Expr>, &[Stmt], Option<&Expr>)> = s.arms.iter().map(|a| match &a.body {
+            let arm_parts: Vec<RefMatchArm<'_>> = s.arms.iter().map(|a| match &a.body {
                 MatchBody::Block(b) => (a.patterns.as_slice(), a.guard.as_ref(), b.as_slice(), None),
                 MatchBody::Expr(e) => (a.patterns.as_slice(), a.guard.as_ref(), &[][..], Some(e)),
             }).collect();

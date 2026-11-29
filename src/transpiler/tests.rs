@@ -9,6 +9,12 @@
         transpile_with_config(&program, config).code
     }
 
+    /// The legacy Bevy ECS backend: `EcsBackend::Boring` is the default now, but
+    /// these tests check the `bevy_ecs`/`bevy` code generation.
+    fn bevy_config() -> TranspileConfig {
+        TranspileConfig { ecs_backend: EcsBackend::Bevy, ..TranspileConfig::default() }
+    }
+
     /// Transpiler error messages (not the generated code) for `src`, joined by newlines.
     fn transpile_src_errors(src: &str) -> String {
         let tokens = crate::lexer::lex(src).expect("lex error");
@@ -404,7 +410,7 @@ def sys(Query<(mut A&, mut B&)> query):\n    for a, b in query:\n        a.x = a
     #[test]
     fn test_component_and_resource_auto_derive() {
         let src = "component Position:\n    pub float x\n    pub float y\n\ncomponent Frozen: pass\n\nresource Score:\n    pub var int points = 0\n";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("Component"), "expected Component derive on Position, got:\n{}", code);
         assert!(code.contains("struct Position"), "expected struct Position, got:\n{}", code);
         assert!(code.contains("struct Frozen"), "expected struct Frozen, got:\n{}", code);
@@ -430,7 +436,7 @@ def movement(mut Position pos, Velocity vel) where not Frozen:
     pos.x += vel.dx * .time.delta
     pos.y += vel.dy * .time.delta
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn movement("), "expected pub fn movement, got:\n{}", code);
         assert!(code.contains("Query<(&mut Position, &Velocity), Without<Frozen>>"), "expected Query type, got:\n{}", code);
         assert!(code.contains("time: Res<Time>"), "expected time: Res<Time>, got:\n{}", code);
@@ -449,7 +455,7 @@ component Position:
 def setup_world():
     .spawn(Position(x = 1.0, y = 2.0))
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("// @schedule(Startup)"), "expected @schedule(Startup) comment, got:\n{}", code);
         assert!(code.contains("pub fn setup_world(mut commands: Commands)"), "expected pub fn setup_world with commands, got:\n{}", code);
         assert!(code.contains("commands.spawn("), "expected commands.spawn, got:\n{}", code);
@@ -465,7 +471,7 @@ component Health:
 def death_check(Health h):
     .despawn()
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn death_check("), "expected pub fn death_check, got:\n{}", code);
         assert!(code.contains("Query<(Entity, &Health)>"), "expected Query with Entity, got:\n{}", code);
         assert!(code.contains("mut commands: Commands"), "expected mut commands: Commands, got:\n{}", code);
@@ -494,7 +500,7 @@ data Velocity:
 @component
 data Frozen: pass
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn position_movement("), "expected position_movement fn, got:\n{}", code);
         assert!(code.contains("Query<(&mut Position, &Velocity), Without<Frozen>>"), "expected Query type, got:\n{}", code);
         assert!(code.contains("time: Res<Time>"), "expected time: Res<Time>, got:\n{}", code);
@@ -517,7 +523,7 @@ data Position:
 def add_score(Position pos):
     score += 10
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("#[derive(bevy::prelude::Resource, Debug, Clone, PartialEq)]"), "expected derive Resource, got:\n{}", code);
         assert!(code.contains("pub struct Res_score(pub isize);"), "expected Res_score struct, got:\n{}", code);
         assert!(code.contains("mut res_score: ResMut<Res_score>"), "expected ResMut<Res_score>, got:\n{}", code);
@@ -554,7 +560,7 @@ def sync_layers(mut Transform transform, ScratchSprite tag):
 def increment_score():
     .resource.score += 1
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         // sync_layers should take Query<(&mut Transform, &ScratchSprite)> and res_layer_orders: Res<LayerOrders>
         assert!(code.contains("pub fn sync_layers(mut query: Query<(&mut Transform, &ScratchSprite)>, res_layer_orders: Res<LayerOrders>)"),
             "expected sync_layers signature, got:\n{}", code);
@@ -585,7 +591,7 @@ def step_thread(int slot):
 def run_threads():
     step_thread(0)
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub struct EcsContext<'a> {"), "expected EcsContext struct in:\n{}", code);
         assert!(code.contains("pub vars: &'a mut Vars,"), "expected pub vars in EcsContext:\n{}", code);
         assert!(code.contains("fn step_thread(slot: isize, ecs: &mut EcsContext)"), "expected ecs param in step_thread:\n{}", code);
@@ -625,14 +631,14 @@ def run_system():
         let signature = |code: &str| -> String {
             code.lines().find(|l| l.contains("pub fn run_system(")).unwrap_or("<missing>").to_string()
         };
-        let first = transpile_src_with_config(&src, TranspileConfig::default());
+        let first = transpile_src_with_config(&src, bevy_config());
         // Read-only resources first, then the written ones, each group in a stable order.
         assert!(first.contains(
             "pub fn run_system(res_alpha: Res<Alpha>, res_bravo: Res<Bravo>, res_charlie: Res<Charlie>, res_delta: Res<Delta>, res_hotel: Res<Hotel>, \
              mut res_echo: ResMut<Echo>, mut res_foxtrot: ResMut<Foxtrot>, mut res_golf: ResMut<Golf>)"),
             "unexpected run_system signature: {}", signature(&first));
         for _ in 0..12 {
-            let again = transpile_src_with_config(&src, TranspileConfig::default());
+            let again = transpile_src_with_config(&src, bevy_config());
             assert!(first == again,
                 "ECS system output differs between two transpiles of the same source:\n{}\nvs\n{}",
                 signature(&first), signature(&again));
@@ -706,7 +712,7 @@ def test_entry():
         for i in 0..18 {
             src.push_str(&format!("    let _ = .resource.res{i}\n"));
         }
-        let code = transpile_src_with_config(&src, TranspileConfig::default());
+        let code = transpile_src_with_config(&src, bevy_config());
         // Since there are 18 resources, Bevy's 16-parameter limit is exceeded, so boring chunks them into tuples
         assert!(code.contains("pub fn big_system(("), "expected tuple parameter grouping in:\n{}", code);
     }
@@ -755,7 +761,7 @@ def run_system_read():
 def run_system_method():
     .resource.pending.queue.reverse()
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn run_system(mut res_vars: ResMut<Vars>)"),
             "expected ResMut<Vars>, got:\n{}", code);
         assert!(code.contains("pub fn run_system_read(res_vars: Res<Vars>)"),
@@ -778,7 +784,7 @@ data Position:
 def handle_events(mut Commands commands, Res<Score> score, mut Position pos):
     pos.x += score.value as float
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         // Commands and Res<Score> should NOT be inside Query<...>!
         assert!(code.contains("mut query: Query<&mut Position>"),
             "expected Query<&mut Position>, got:\n{}", code);
@@ -805,7 +811,7 @@ def setup(mut Commands commands):
 def move_paddle(mut Commands commands):
     pass
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub type Camera2D = Camera2d;"), "expected Camera2D alias, got:\n{}", code);
         assert!(code.contains("fn __boring_default_camera(mut commands: Commands)"), "expected default camera system, got:\n{}", code);
         assert!(code.contains("app.add_plugins(DefaultPlugins.set(WindowPlugin {"), "expected WindowPlugin, got:\n{}", code);
@@ -839,7 +845,7 @@ def spawn_camera(mut Commands commands):
 def update_score(mut ResMut<Score> score):
     score.count += 1
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("title: \"Super Pong\".into()"), "expected title Super Pong, got:\n{}", code);
         assert!(code.contains("resolution: (1024u32, 768u32).into()"), "expected custom resolution, got:\n{}", code);
         assert!(code.contains("app.insert_resource(ClearColor("), "expected ClearColor, got:\n{}", code);
@@ -885,7 +891,7 @@ def setup_game(mut Commands commands, AssetServer asset_server, mut Assets<Mesh>
 def update_score(Score score, mut Score mut_score):
     pass
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("fn setup_game(mut commands: Commands, asset_server: Res<AssetServer>, mut meshes: ResMut<Assets<Mesh>>)"),
             "expected setup_game with wrapped resources, got:\n{}", code);
         assert!(code.contains("fn update_score(score: Res<Score>, mut mut_score: ResMut<Score>)"),
@@ -903,7 +909,7 @@ use ecs.audio.Volume
 def init_game(mut Commands commands):
     pass
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("use bevy::prelude::*;"), "expected bevy::prelude::*, got:\n{}", code);
         assert!(code.contains("use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};"),
             "expected Extent3d in prelude, got:\n{}", code);
@@ -928,7 +934,7 @@ def setup(mut Commands commands):
     let s = Sprite(custom_size = [10.0, 20.0], _)
     let a = Anchor([0.0, -1.0])
 ";
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub const PADDLE_SIZE: Vec2 = Vec2::new((120.0) as f32, (20.0) as f32);"),
             "expected const PADDLE_SIZE, got:\n{}", code);
         assert!(code.contains("pub const BALL_START: Vec3 = Vec3::new((0.0) as f32, (-50.0) as f32, (1.0) as f32);")
@@ -1177,7 +1183,7 @@ pub type req string type_name():\n        \"Dog\"\n";
         // A project-declared name (boring.toml's `[derives]`, threaded via
         // `TranspileConfig::known_derives`) is routed exactly like a built-in one.
         let src = "struct Velocity as Component:\n    float x\n    float y\n";
-        let config = TranspileConfig { known_derives: vec!["Component".to_string()], ..TranspileConfig::default() };
+        let config = TranspileConfig { known_derives: vec!["Component".to_string()], ..bevy_config() };
         let code = transpile_src_with_config(src, config);
         assert!(code.contains("#[derive(Debug, Clone, PartialEq, Component)]"),
             "project-registered derive name should merge into the derive line, got:\n{}", code);
@@ -1295,7 +1301,7 @@ pub type req string type_name():\n        \"Dog\"\n";
         // an exact, non-broadened derive set (no accidental Clone/PartialEq) — see
         // docs/book.md's "derive-trait whitelist" section.
         let src = "@derive()\nstruct Paddle as Component, Debug:\n    pass\n";
-        let config = TranspileConfig { known_derives: vec!["Component".to_string()], ..TranspileConfig::default() };
+        let config = TranspileConfig { known_derives: vec!["Component".to_string()], ..bevy_config() };
         let code = transpile_src_with_config(src, config);
         assert!(code.contains("#[derive(Component, Debug)]"),
             "empty @derive() should suppress the auto-default entirely, leaving only the \
@@ -2977,7 +2983,7 @@ pub def check_collisions(mut commands) throws:
         if maybe_brick != nil:
             commands.entity(entity).despawn()
 "#;
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn check_collisions("), "got:\n{}", code);
         assert!(code.contains("ball_query: Query<(&mut Velocity, &Transform), With<Ball>>"), "got:\n{}", code);
         assert!(code.contains("collider_query: Query<(Entity, &Transform, Option<&Brick>), With<Collider>>"), "got:\n{}", code);
@@ -3011,7 +3017,7 @@ pub def ecs_system() throws:
     if bricks.isEmpty():
         return
 "#;
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn ecs_system("), "got:\n{}", code);
         assert!(code.contains("ball_query: Query<&Transform, With<Ball>>"), "got:\n{}", code);
         assert!(code.contains("ball_query.get_single().map_err("), "got:\n{}", code);
@@ -3045,7 +3051,7 @@ pub def move_paddle(mut Transform transform) where Paddle:
     resource.score += 10
     ecs.resource.score += 20
 "#;
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn move_paddle("), "got:\n{}", code);
         assert!(code.contains("time: Res<Time>"), "got:\n{}", code);
         assert!(code.contains("input: Res<ButtonInput<KeyCode>>"), "got:\n{}", code);
@@ -3077,7 +3083,7 @@ def kill_ghost(Ghost g) where Vanished:
     let gid = ecs.entity
     ecs.despawn()
 "#;
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn kill_enemy("), "got:\n{}", code);
         assert!(code.contains("mut commands: Commands"), "got:\n{}", code);
         assert!(code.contains("(__entity, e)"), "got:\n{}", code);
@@ -3105,7 +3111,7 @@ def handle_player_input(Player p):
     if input.just_pressed(KeyCode.Enter):
         let dt3 = time.deltaSecs
 "#;
-        let code = transpile_src_with_config(src, TranspileConfig::default());
+        let code = transpile_src_with_config(src, bevy_config());
         assert!(code.contains("pub fn handle_player_input("), "got:\n{}", code);
         assert!(code.contains("input: Res<ButtonInput<KeyCode>>"), "got:\n{}", code);
         assert!(code.contains("time: Res<Time>"), "got:\n{}", code);

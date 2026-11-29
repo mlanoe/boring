@@ -285,13 +285,10 @@ fn transpile_simd_with(program: &Program, stem: &str, version: &str, unified: bo
                     missing.push_str(&block);
                     missing.push('\n');
                 }
-            } else if block.contains("mod __fxm") && !e.out.contains("mod __fxm") {
-                missing.push_str(&block);
-                missing.push('\n');
-            } else if block.contains("trait __FixedFormat") && !e.out.contains("trait __FixedFormat") {
-                missing.push_str(&block);
-                missing.push('\n');
-            } else if block.contains("trait __FixedCast") && !e.out.contains("trait __FixedCast") {
+            } else if ["mod __fxm", "trait __FixedFormat", "trait __FixedCast"]
+                .iter()
+                .any(|m| block.contains(m) && !e.out.contains(m))
+            {
                 missing.push_str(&block);
                 missing.push('\n');
             }

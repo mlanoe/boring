@@ -307,10 +307,9 @@ impl Transpiler {
                 }
                 ref_types = Some(self.register_ref_pattern_types(pat, &s.value));
             }
-            let val = if ref_plan.is_some() {
-                let bare = val.strip_suffix(".clone()").unwrap_or(val.as_str());
-                format!("&{}", bare)
-            } else if is_direct_field_access && !pattern_binds_payload && !subject_is_exempt_special_form {
+            let val = if ref_plan.is_some()
+                || (is_direct_field_access && !pattern_binds_payload && !subject_is_exempt_special_form)
+            {
                 let bare = val.strip_suffix(".clone()").unwrap_or(val.as_str());
                 format!("&{}", bare)
             } else if subject_is_field_like && !val.ends_with(".clone()") && !subject_is_exempt_special_form {
@@ -425,13 +424,11 @@ impl Transpiler {
         if self.in_ecs_query && (s.where_clause.is_some() || s.var_types.iter().any(|t| t.is_some())) {
             if self.config.ecs_backend == EcsBackend::Boring {
                 let mut with_names = Vec::new();
-                for ty_opt in &s.var_types {
-                    if let Some(ty) = ty_opt {
-                        if !matches!(ty, Type::Optional(_)) {
-                            if let Some(n) = ty.name() {
-                                if n != "Entity" {
-                                    with_names.push(n.to_string());
-                                }
+                for ty in s.var_types.iter().flatten() {
+                    if !matches!(ty, Type::Optional(_)) {
+                        if let Some(n) = ty.name() {
+                            if n != "Entity" {
+                                with_names.push(n.to_string());
                             }
                         }
                     }

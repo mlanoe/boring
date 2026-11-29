@@ -355,7 +355,8 @@ impl Interpreter {
                 // The `exec_kernel_block` handler writes it back — suppress the must-use error.
                 let is_kernel_handle = matches!(val, Value::KernelHandle { .. });
                 let is_ecs_commands = matches!(&val, Value::Object(o) if o.borrow().type_name == crate::interpreter::ecs::ECS_ENTITY_COMMANDS_TYPE);
-                if is_bare_call && !matches!(val, Value::Void | Value::Nil) && !(self.kernel_context && is_kernel_handle) && !is_ecs_commands {
+                let discard_ok = matches!(val, Value::Void | Value::Nil) || (self.kernel_context && is_kernel_handle) || is_ecs_commands;
+                if is_bare_call && !discard_ok {
                     return Err(err(
                         "return value discarded — bind it with `let`, discard with `_ = f()`",
                         e.line,

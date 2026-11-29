@@ -434,49 +434,49 @@ impl Interpreter {
                         self.ecs.component_requires.insert(s.name.clone(), attr.args.clone());
                     }
                 }
-                Item::Struct(s) if s.is_resource || s.is_game => {
-                    if !self.ecs.resources.contains_key(&s.name) {
-                        if let Ok(val) = self.instantiate_default_struct(s) {
-                            if s.is_game {
-                                if let Value::Object(o) = &val {
-                                    let inner = o.borrow();
-                                    let w = inner.fields.iter().find(|(k, _)| k == "width").and_then(|(_, v)| match v {
-                                        Value::Int(i) => Some(*i),
-                                        _ => None,
-                                    }).unwrap_or(800);
-                                    let h = inner.fields.iter().find(|(k, _)| k == "height").and_then(|(_, v)| match v {
-                                        Value::Int(i) => Some(*i),
-                                        _ => None,
-                                    }).unwrap_or(600);
-                                    self.ecs.resources.insert(
+                Item::Struct(s) if (s.is_resource || s.is_game) && !self.ecs.resources.contains_key(&s.name) => {
+                    if let Ok(val) = self.instantiate_default_struct(s) {
+                        if s.is_game {
+                            if let Value::Object(o) = &val {
+                                let inner = o.borrow();
+                                let w = inner.fields.iter().find(|(k, _)| k == "width").and_then(|(_, v)| match v {
+                                    Value::Int(i) => Some(*i),
+                                    _ => None,
+                                }).unwrap_or(800);
+                                let h = inner.fields.iter().find(|(k, _)| k == "height").and_then(|(_, v)| match v {
+                                    Value::Int(i) => Some(*i),
+                                    _ => None,
+                                }).unwrap_or(600);
+                                self.ecs.resources.insert(
+                                    "Framebuffer".to_string(),
+                                    make_object(
                                         "Framebuffer".to_string(),
-                                        make_object(
-                                            "Framebuffer".to_string(),
-                                            vec![
-                                                ("width".to_string(), Value::Int(w)),
-                                                ("height".to_string(), Value::Int(h)),
-                                                ("pixels".to_string(), Value::Array(Rc::new(Vec::new()))),
-                                            ],
-                                        ),
-                                    );
-                                }
+                                        vec![
+                                            ("width".to_string(), Value::Int(w)),
+                                            ("height".to_string(), Value::Int(h)),
+                                            ("pixels".to_string(), Value::Array(Rc::new(Vec::new()))),
+                                        ],
+                                    ),
+                                );
                             }
-                            self.ecs.resources.insert(s.name.clone(), val.clone());
-                            let lower = s.name.to_ascii_lowercase();
-                            self.ecs.resources.insert(lower, val);
                         }
+                        self.ecs.resources.insert(s.name.clone(), val.clone());
+                        let lower = s.name.to_ascii_lowercase();
+                        self.ecs.resources.insert(lower, val);
                     }
                 }
-                Item::Enum(e) if !e.variants.is_empty() && e.variants.iter().all(|v| v.fields.is_empty()) => {
-                    if !self.ecs.resources.contains_key(&e.name) {
-                        let first = &e.variants[0].name;
-                        let val = Value::EnumVariant {
-                            type_name: e.name.clone(),
-                            variant: first.clone(),
-                            fields: Vec::new(),
-                        };
-                        self.ecs.resources.insert(e.name.clone(), val);
-                    }
+                Item::Enum(e)
+                    if !e.variants.is_empty()
+                        && e.variants.iter().all(|v| v.fields.is_empty())
+                        && !self.ecs.resources.contains_key(&e.name) =>
+                {
+                    let first = &e.variants[0].name;
+                    let val = Value::EnumVariant {
+                        type_name: e.name.clone(),
+                        variant: first.clone(),
+                        fields: Vec::new(),
+                    };
+                    self.ecs.resources.insert(e.name.clone(), val);
                 }
                 Item::Let(l) if l.is_resource => {
                     if let Some(val) = self.global.borrow().get(&l.name) {
@@ -635,13 +635,11 @@ impl Interpreter {
         let mut added_types = Vec::new();
         let mut changed_types = Vec::new();
 
-        for ty_opt in &s.var_types {
-            if let Some(ty) = ty_opt {
-                if !is_optional_type(ty) {
-                    if let Some(name) = type_base_name(ty) {
-                        if name != "Entity" {
-                            with_types.push(name);
-                        }
+        for ty in s.var_types.iter().flatten() {
+            if !is_optional_type(ty) {
+                if let Some(name) = type_base_name(ty) {
+                    if name != "Entity" {
+                        with_types.push(name);
                     }
                 }
             }
@@ -687,13 +685,11 @@ impl Interpreter {
                     return Err(e);
                 }
             }
-            for ty_opt in &s.var_types {
-                if let Some(ty) = ty_opt {
-                    if matches!(ty, Type::Mut(_)) {
-                        if let Some(name) = type_base_name(ty) {
-                            if name != "Entity" {
-                                self.ecs.changed_ticks[idx].insert(name, self.ecs.tick);
-                            }
+            for ty in s.var_types.iter().flatten() {
+                if matches!(ty, Type::Mut(_)) {
+                    if let Some(name) = type_base_name(ty) {
+                        if name != "Entity" {
+                            self.ecs.changed_ticks[idx].insert(name, self.ecs.tick);
                         }
                     }
                 }
@@ -942,7 +938,7 @@ impl Interpreter {
                     None => (sx, sy),
                 };
                 items.push(DrawItem { z, cx, cy, sx: rw, sy: rh, color: col, is_circle: false });
-            } else if self.ecs.components[idx].get("Mesh2d").is_some() {
+            } else if self.ecs.components[idx].contains_key("Mesh2d") {
                 items.push(DrawItem { z, cx, cy, sx, sy, color: 0xFFFF8080, is_circle: true });
             }
         }
@@ -1542,6 +1538,7 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text_5x7_buf(buf: &mut [u32], w: usize, h: usize, x: isize, y: isize, text: &str, color: u32, scale: isize) {
     let s = scale.max(1);
     let mut cx = x;
@@ -1616,8 +1613,8 @@ fn sort_systems_topologically(systems: Vec<(Option<String>, FnDecl)>) -> Vec<(Op
             in_deg[v] -= 1;
         }
     }
-    for i in 0..n {
-        if !visited[i] {
+    for (i, &seen) in visited.iter().enumerate().take(n) {
+        if !seen {
             order.push(i);
         }
     }
