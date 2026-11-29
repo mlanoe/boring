@@ -29,6 +29,7 @@ pub mod api_snapshot;
 pub mod infer_return_types;
 pub mod infer_actor_params;
 pub mod infer_actor_elems;
+pub mod infer_ecs_components;
 pub mod qual_infer;
 pub mod desugar_labeled_array;
 pub mod desugar_inline_kernel;
@@ -1886,7 +1887,7 @@ Usage: boring build [flags] [file.br]
 Emit a Cargo project from boring.toml (project mode, no file) or from a single file.
 
 Flags:
-    --target <t>            Backend: cuda, rocm, metal, wgpu, simd
+    --target <t>            Backend: cuda, rocm, metal, wgpu, vulkan, simd
     --linux                 Emit a Linux kernel (Rust-for-Linux, no_std) project
     --mode <m>              Memory mode: strict (default) or managed
     --threading <t>         multi (default) or single
@@ -2106,6 +2107,8 @@ fn print_help() {
     eprintln!("    boring build --target metal <file.br>    Emit a Metal Cargo project from a single file");
     eprintln!("    boring build --target wgpu               Emit a wgpu Cargo project from boring.toml (Windows/Linux/macOS)");
     eprintln!("    boring build --target wgpu <file.br>     Emit a wgpu Cargo project from a single file");
+    eprintln!("    boring build --target vulkan             Emit a native Vulkan (GLSL/SPIR-V + ash) Cargo project from boring.toml");
+    eprintln!("    boring build --target vulkan <file.br>   Emit a native Vulkan Cargo project from a single file");
     eprintln!("    boring build --target simd               Emit a CPU SIMD Cargo project from boring.toml");
     eprintln!("    boring build --target simd <file.br>     Emit a CPU SIMD Cargo project from a single file");
     eprintln!("    boring <file.br>           Run a single file (shorthand)");
@@ -2189,6 +2192,7 @@ fn parse_build_command(build_args: &[String]) {
     let mut target_rocm   = false;
     let mut target_metal  = false;
     let mut target_wgpu   = false;
+    let mut target_vulkan = false;
     let mut target_simd   = false;
     let mut multi_skipped: Vec<(multi_target::Backend, String)> = Vec::new();
     let mut mode = TranspileMode::Strict;
@@ -2216,23 +2220,27 @@ fn parse_build_command(build_args: &[String]) {
                     eprintln!("hint:  supported targets: cuda, rocm, metal, wgpu, simd, all, or a comma-separated list (use --linux for Rust-for-Linux)");
                     process::exit(1);
                 };
-                match multi_target::parse_targets(value) {
-                    Ok((backends, skipped)) => {
-                        for backend in &backends {
-                            match backend {
-                                multi_target::Backend::Cuda  => target_cuda  = true,
-                                multi_target::Backend::Rocm  => target_rocm  = true,
-                                multi_target::Backend::Metal => target_metal = true,
-                                multi_target::Backend::Wgpu  => target_wgpu  = true,
-                                multi_target::Backend::Simd  => target_simd  = true,
+                if value.trim() == "vulkan" {
+                    target_vulkan = true;
+                } else {
+                    match multi_target::parse_targets(value) {
+                        Ok((backends, skipped)) => {
+                            for backend in &backends {
+                                match backend {
+                                    multi_target::Backend::Cuda  => target_cuda  = true,
+                                    multi_target::Backend::Rocm  => target_rocm  = true,
+                                    multi_target::Backend::Metal => target_metal = true,
+                                    multi_target::Backend::Wgpu  => target_wgpu  = true,
+                                    multi_target::Backend::Simd  => target_simd  = true,
+                                }
                             }
+                            multi_skipped.extend(skipped);
                         }
-                        multi_skipped.extend(skipped);
-                    }
-                    Err(msg) => {
-                        eprintln!("error: {}", msg);
-                        eprintln!("hint:  supported targets: cuda, rocm, metal, wgpu, simd, all, or a comma-separated list (use --linux for Rust-for-Linux)");
-                        process::exit(1);
+                        Err(msg) => {
+                            eprintln!("error: {}", msg);
+                            eprintln!("hint:  supported targets: cuda, rocm, metal, wgpu, vulkan, simd, all, or a comma-separated list (use --linux for Rust-for-Linux)");
+                            process::exit(1);
+                        }
                     }
                 }
             }
@@ -2403,6 +2411,10 @@ fn parse_build_command(build_args: &[String]) {
         eprintln!("error: --threading is not available for the wgpu target");
         process::exit(1);
     }
+    if target_vulkan && threading != ThreadingMode::Multi {
+        eprintln!("error: --threading is not available for the vulkan target");
+        process::exit(1);
+    }
     if target_simd && threading != ThreadingMode::Multi {
         eprintln!("error: --threading is not available for the simd target");
         process::exit(1);
@@ -2472,6 +2484,18 @@ fn parse_build_command(build_args: &[String]) {
         }
     }
 
+    // Vulkan target.
+    if target_vulkan {
+        match file {
+            Some(path) => { emit_vulkan(path, "0.1.0"); return; }
+            None => {
+                let (toml, _) = load_project_toml();
+                emit_vulkan(&toml.main, &toml.version);
+                return;
+            }
+        }
+    }
+
     if target_simd {
         match file {
             Some(path) => { emit_simd(path, "0.1.0"); return; }
@@ -2483,7 +2507,7 @@ fn parse_build_command(build_args: &[String]) {
         }
     }
 
-    if emit_bri.is_some() && (emit_rust || target_kernel || target_cuda || target_rocm || target_metal || target_wgpu || target_simd) {
+    if emit_bri.is_some() && (emit_rust || target_kernel || target_cuda || target_rocm || target_metal || target_wgpu || target_vulkan || target_simd) {
         eprintln!("error: --emit-bri writes into the generated Rust project of a plain `boring build`; it does not combine with --emit-rust, --linux or --target (use `boring check --emit-bri` for a standalone .bri)");
         process::exit(1);
     }
@@ -4028,6 +4052,75 @@ fn emit_wgpu(path: &str, version: &str) {
     eprintln!("  cd {} && cargo build", project_dir.display());
     if !wgpu_out.kernel_names.is_empty() {
         eprintln!("  Kernels: {}", wgpu_out.kernel_names.join(", "));
+    }
+}
+
+fn emit_vulkan(path: &str, version: &str) {
+    install_kernel_target_project_config(Path::new(path));
+    let program = parse_and_merge_program(path);
+    let path = PathBuf::from(path);
+    check_only_placement(&program, &path, "vulkan", ast::DeviceClass::Gpu);
+
+    let source = std::fs::read_to_string(&path).unwrap_or_default();
+    if report_check_result(&path, &source, checker::check_kernel_dispatch_only(&program)) {
+        process::exit(1);
+    }
+
+    let stem = path.file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "output".to_string());
+    let base_dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let project_dir = base_dir.join(format!("{}_vulkan", stem));
+
+    let tensor_config = tensor_linear_config_for_source(&path);
+    let vk_out = transpiler::vulkan::transpile_vulkan_with_tensor_config(&program, &stem, version, &tensor_config);
+    if !vk_out.warnings.is_empty() {
+        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        report_transpile_warnings(&path, &source, &vk_out.warnings);
+    }
+    if !vk_out.errors.is_empty() {
+        let source = std::fs::read_to_string(&path).unwrap_or_default();
+        report_transpile_errors(&path, &source, &vk_out.errors);
+        process::exit(1);
+    }
+
+    let src_dir = project_dir.join("src");
+    let shaders_dir = project_dir.join("shaders");
+    for dir in [&src_dir, &shaders_dir] {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("error: cannot create '{}': {}", dir.display(), e);
+            process::exit(1);
+        }
+    }
+
+    let main_rs = src_dir.join("main.rs");
+    if let Err(e) = std::fs::write(&main_rs, &vk_out.host_rs) {
+        eprintln!("error: cannot write '{}': {}", main_rs.display(), e);
+        process::exit(1);
+    }
+
+    let glsl_file = shaders_dir.join("main.comp");
+    if let Err(e) = std::fs::write(&glsl_file, &vk_out.device_glsl) {
+        eprintln!("error: cannot write '{}': {}", glsl_file.display(), e);
+        process::exit(1);
+    }
+
+    let build_rs = project_dir.join("build.rs");
+    if let Err(e) = std::fs::write(&build_rs, &vk_out.build_rs) {
+        eprintln!("error: cannot write '{}': {}", build_rs.display(), e);
+        process::exit(1);
+    }
+
+    let cargo_toml = project_dir.join("Cargo.toml");
+    if let Err(e) = std::fs::write(&cargo_toml, kernel_target_cargo_toml(&vk_out.cargo_toml, vk_out.uses_unicode, &path)) {
+        eprintln!("error: cannot write '{}': {}", cargo_toml.display(), e);
+        process::exit(1);
+    }
+
+    eprintln!("Generated vulkan project at '{}'", project_dir.display());
+    eprintln!("  cd {} && cargo build", project_dir.display());
+    if !vk_out.kernel_names.is_empty() {
+        eprintln!("  Kernels: {}", vk_out.kernel_names.join(", "));
     }
 }
 /// Cargo.toml for a `--target simd|wgpu` project: the transpiler's own manifest plus what the std

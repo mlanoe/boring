@@ -17,31 +17,12 @@
 # `for ... where`, `commands`, `despawn()`, `time`, `input`) when
 # `ecs = "boring"` / `--ecs boring` is selected.
 
+use boring.ecs_world.*
+
 # ── Core Marker Traits ────────────────────────────────────────────────────────
-
-pub trait Component:
-    pass
-
-pub trait Resource:
-    pass
-
-pub trait Event:
-    pass
 
 pub struct On<E>:
     pub E event
-
-# ── Entity ────────────────────────────────────────────────────────────────────
-
-pub struct Entity:
-    pub int id = 0
-    pub int generation = 0
-
-    req int index():
-        id
-
-    req bool isSame(Entity other):
-        id == other.id and generation == other.generation
 
 # ── Math & Game Stub Types (for headless simulation) ──────────────────────────
 
@@ -941,6 +922,29 @@ pub struct Framebuffer as Resource:
             return 0 as uint32
         pixels[idx]
 
+    # Copies a `w` x `h` block of `0xAARRGGBB` pixels (row-major, e.g. `boring.render`'s `Raster.pixels`) with its
+    # top-left corner at framebuffer pixel (`x`, `y`), clipped to the framebuffer. A source pixel with alpha 0 is
+    # skipped (the framebuffer shows through); any other replaces the destination pixel as it is, so partially
+    # transparent edges are not blended. Lets a display list rasterized by `boring.render` be shown through the
+    # same `Framebuffer` the ECS window presents.
+    def void blit(int x, int y, int w, int h, [uint] src):
+        self.ensureSize()
+        if w <= 0 or h <= 0 or src.count() < w * h:
+            return
+        var int sy = 0
+        while sy < h:
+            let dy = y + sy
+            if dy >= 0 and dy < height:
+                var int sx = 0
+                while sx < w:
+                    let dx = x + sx
+                    if dx >= 0 and dx < width:
+                        let p = src[sy * w + sx]
+                        if (p >> 24) != 0:
+                            pixels[dy * width + dx] = p as uint32
+                    sx += 1
+            sy += 1
+
     req [int] glyph5x7(string ch):
         match ch:
             "0": [14, 17, 19, 21, 25, 17, 14]
@@ -1020,136 +1024,6 @@ pub struct Framebuffer as Resource:
             cx += 6 * s
 
 # ── ECS World ─────────────────────────────────────────────────────────────────
-
-pub struct World:
-    var int next_id = 0
-    var int tick = 1
-    var mut [int] generations = []
-    var mut [bool] alive = []
-    var mut [{string = Component'shared}] components = []
-    var mut [{string = int}] added_ticks = []
-    var mut [{string = int}] changed_ticks = []
-    var mut {string = Resource'shared} resources = {=}
-    var mut [int] free_ids = []
-
-    pub def Entity spawnEmpty():
-        if !free_ids.isEmpty():
-            let idx = free_ids[free_ids.count() - 1]
-            free_ids = free_ids.slice(0, free_ids.count() - 1)
-            let gen = generations[idx]
-            alive[idx] = true
-            components[idx] = {=}
-            added_ticks[idx] = {=}
-            changed_ticks[idx] = {=}
-            return Entity(id = idx, generation = gen)
-        let idx = next_id
-        next_id += 1
-        generations.push(0)
-        alive.push(true)
-        components.push({=})
-        added_ticks.push({=})
-        changed_ticks.push({=})
-        Entity(id = idx, generation = 0)
-
-    pub req bool isAlive(Entity e):
-        if e.id < 0 or e.id >= alive.count():
-            return false
-        alive[e.id] and generations[e.id] == e.generation
-
-    pub def void despawn(Entity e):
-        if !self.isAlive(e):
-            return
-        alive[e.id] = false
-        generations[e.id] += 1
-        components[e.id] = {=}
-        added_ticks[e.id] = {=}
-        changed_ticks[e.id] = {=}
-        free_ids.push(e.id)
-
-    pub def void insertComponent(Entity e, string type_name, Component'shared comp):
-        if !self.isAlive(e):
-            return
-        let already = components[e.id].contains(type_name)
-        components[e.id].insert(type_name, comp)
-        if !already:
-            added_ticks[e.id].insert(type_name, tick)
-        changed_ticks[e.id].insert(type_name, tick)
-
-    def void removeComponent(Entity e, string type_name):
-        if !self.isAlive(e):
-            return
-        components[e.id].remove(type_name)
-        added_ticks[e.id].remove(type_name)
-        changed_ticks[e.id].remove(type_name)
-
-    req bool hasComponent(Entity e, string type_name):
-        if !self.isAlive(e):
-            return false
-        components[e.id].contains(type_name)
-
-    pub req Component'shared? getComponent(Entity e, string type_name):
-        if !self.isAlive(e):
-            return nil
-        components[e.id].get(type_name)
-
-    def void markChanged(Entity e, string type_name):
-        if !self.isAlive(e):
-            return
-        if components[e.id].contains(type_name):
-            changed_ticks[e.id].insert(type_name, tick)
-
-    req bool isAdded(Entity e, string type_name):
-        if !self.isAlive(e):
-            return false
-        match added_ticks[e.id].get(type_name):
-            Some(t): t == tick
-            None: false
-
-    req bool isChanged(Entity e, string type_name):
-        if !self.isAlive(e):
-            return false
-        match changed_ticks[e.id].get(type_name):
-            Some(t): t == tick
-            None: false
-
-    pub req [Entity] queryEntities([string] with_types, [string] without_types):
-        var mut [Entity] result = []
-        var int i = 0
-        while i < alive.count():
-            if alive[i]:
-                var bool ok = true
-                for t in with_types:
-                    if !components[i].contains(t):
-                        ok = false
-                        break
-                if ok:
-                    for t in without_types:
-                        if components[i].contains(t):
-                            ok = false
-                            break
-                if ok:
-                    result.push(Entity(id = i, generation = generations[i]))
-            i += 1
-        result
-
-    pub def void insertResource(string name, Resource'shared res):
-        resources.insert(name, res)
-
-    pub req Resource'shared? getResource(string name):
-        resources.get(name)
-
-    req bool hasResource(string name):
-        resources.contains(name)
-
-    pub def void advanceTick():
-        tick += 1
-
-    req int entityCount():
-        var int count = 0
-        for a in alive:
-            if a:
-                count += 1
-        count
 
 # ── Deferred Commands ─────────────────────────────────────────────────────────
 

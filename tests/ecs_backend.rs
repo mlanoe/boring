@@ -1771,3 +1771,91 @@ let b = Entity(Mesh3d(sphere_mesh), Transform.from_xyz(-1.0, 0.0, 0.0))
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unannotated_global_entity_and_inferred_components_work_in_interp_and_backends() {
+    const PROGRAM: &str = r#"
+data Offset:
+    float dx = 0.0
+    float dy = 0.0
+
+data Position:
+    var float x = 0.0
+    var float y = 0.0
+    Offset off = Offset()
+
+    @schedule(Update)
+    def movement(Velocity vel):
+        self.x += vel.dx * time.delta
+        self.y += vel.dy * time.delta
+
+data Velocity:
+    float dx = 0.0
+    float dy = 0.0
+
+data Player:
+    pass
+
+@require(Position)
+data Enemy:
+    pass
+
+@game
+data BareEntityGame:
+    string title = "BareEntityGame"
+
+let player = Entity(Player(), Position(x = 1.0, y = 2.0), Velocity(dx = 10.0, dy = 20.0))
+
+@schedule(Startup)
+def spawn_enemy():
+    commands.spawn(Enemy())
+
+@schedule(PostUpdate)
+def report():
+    let p = query single (Position) where Player
+    let has_enemy = query any where Enemy
+    print("pos=({p.x:.1}, {p.y:.1}) id={player.id} enemy={has_enemy}")
+"#;
+    let dir = std::env::temp_dir().join(format!("boring_ecs_bare_entity_comp_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(&file, PROGRAM).unwrap();
+
+    // 1. Interpreter (`boring run --ecs boring`)
+    let interp_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["run", "--ecs", "boring", file.to_str().unwrap()])
+        .output()
+        .expect("failed to run in interpreter");
+    assert!(interp_out.status.success(), "interp stderr: {}", String::from_utf8_lossy(&interp_out.stderr));
+    let stdout = String::from_utf8_lossy(&interp_out.stdout);
+    assert!(stdout.contains("enemy=true"), "expected enemy=true in stdout:\n{stdout}");
+
+    // 2. Boring ECS backend (`--ecs boring --emit-rust`)
+    let boring_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "boring", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs boring --emit-rust");
+    assert!(boring_out.status.success(), "stderr: {}", String::from_utf8_lossy(&boring_out.stderr));
+    let boring_rs = String::from_utf8_lossy(&boring_out.stdout);
+    assert!(boring_rs.contains("pub struct Res_player(pub Entity);"), "expected Res_player in boring output:\n{boring_rs}");
+    assert!(boring_rs.contains("pub fn __boring_spawn_startup_entities(__world: &mut World)"), "expected __boring_spawn_startup_entities in boring output:\n{boring_rs}");
+    assert!(boring_rs.contains("impl Component for Position"), "expected Component impl for Position:\n{boring_rs}");
+    assert!(boring_rs.contains("impl Component for Velocity"), "expected Component impl for Velocity:\n{boring_rs}");
+    assert!(boring_rs.contains("impl Component for Player"), "expected Component impl for Player:\n{boring_rs}");
+    assert!(boring_rs.contains("impl Component for Enemy"), "expected Component impl for Enemy:\n{boring_rs}");
+    assert!(!boring_rs.contains("impl Component for Offset"), "Offset is a plain field struct, not a Component:\n{boring_rs}");
+
+    // 3. Bevy ECS backend (`--ecs bevy --emit-rust`)
+    let bevy_out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["build", "--ecs", "bevy", "--emit-rust", file.to_str().unwrap()])
+        .output()
+        .expect("failed to build with --ecs bevy --emit-rust");
+    assert!(bevy_out.status.success(), "stderr: {}", String::from_utf8_lossy(&bevy_out.stderr));
+    let bevy_rs = String::from_utf8_lossy(&bevy_out.stdout);
+    assert!(bevy_rs.contains("pub struct Res_player(pub Entity);"), "expected Res_player:\n{bevy_rs}");
+    assert!(bevy_rs.contains("app.add_systems(PreStartup, __boring_spawn_startup_entities);"), "expected PreStartup registration:\n{bevy_rs}");
+    assert!(bevy_rs.contains("Component") && bevy_rs.contains("struct Position"), "expected Component derive on Position:\n{bevy_rs}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

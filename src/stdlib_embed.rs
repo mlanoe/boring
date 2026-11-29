@@ -32,7 +32,9 @@
 
 const STD_COLLECTIONS: &str = include_str!("../stdlib/collections.br");
 const STD_ECS: &str = include_str!("../stdlib/ecs.br");
+const STD_ECS_WORLD: &str = include_str!("../stdlib/ecs_world.br");
 const STD_IDENTITY: &str = include_str!("../stdlib/identity.br");
+const STD_RENDER: &str = include_str!("../stdlib/render.br");
 const STD_UI: &str = include_str!("../stdlib/ui.br");
 
 /// Look up the embedded source for `use boring.<module>`.
@@ -46,7 +48,9 @@ pub fn lookup(module: &str) -> Option<&'static str> {
     Some(match module {
         "collections" => STD_COLLECTIONS,
         "ecs" => STD_ECS,
+        "ecs_world" => STD_ECS_WORLD,
         "identity" => STD_IDENTITY,
+        "render" => STD_RENDER,
         "ui" => STD_UI,
         _ => return None,
     })

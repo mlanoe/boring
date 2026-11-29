@@ -127,6 +127,7 @@ pub fn parse(tokens: Vec<Token>) -> Result<Program, ParseError> {
     crate::infer_return_types::check_homogeneous_arrays(&program)?;
     crate::infer_actor_params::infer_actor_params(&mut program);
     crate::infer_actor_elems::infer_actor_elems(&mut program);
+    crate::infer_ecs_components::infer_ecs_components(&mut program);
     Ok(program)
 }
 

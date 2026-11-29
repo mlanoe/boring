@@ -52,13 +52,13 @@ New built-ins use the kernel's implicit dot namespace (consistent with
 
 ### Per-backend mapping
 
-| Boring | CUDA | HIP (ROCm) | MSL (Metal) | WGSL (wgpu) |
-|---|---|---|---|---|
-| `.warp.size` | `warpSize` (built-in var) | `warpSize` (built-in var, 32 or 64) | `[[threads_per_simdgroup]]` param attribute | `subgroup_size` builtin |
-| `.warp.lane` | `threadIdx.x % warpSize` (linearized for 2D/3D — see below) | same as CUDA | `[[thread_index_in_simdgroup]]` param attribute | `subgroup_invocation_id` builtin |
-| `.warp.sync()` | `__syncwarp(mask)` | `__builtin_amdgcn_wave_barrier()` | `simdgroup_barrier(mem_flags::mem_none)` | `subgroupBarrier()` |
-| `.warp.shuffle_down/up/xor` | `__shfl_down_sync`/`__shfl_up_sync`/`__shfl_xor_sync` | `__shfl_down`/`__shfl_up`/`__shfl_xor` | `simd_shuffle_down`/`simd_shuffle_up`/`simd_shuffle_xor` | `subgroupShuffleDown`/`subgroupShuffleUp`/`subgroupShuffleXor` |
-| `.warp.shuffle(v, lane)` | `__shfl_sync` | `__shfl` | `simd_shuffle` | `subgroupShuffle` |
+| Boring | CUDA | HIP (ROCm) | MSL (Metal) | WGSL (wgpu) | GLSL (vulkan) |
+|---|---|---|---|---|---|
+| `.warp.size` | `warpSize` (built-in var) | `warpSize` (built-in var, 32 or 64) | `[[threads_per_simdgroup]]` param attribute | `subgroup_size` builtin | `gl_SubgroupSize` (`VK_EXT_subgroup_size_control` = 32) |
+| `.warp.lane` | `threadIdx.x % warpSize` (linearized for 2D/3D — see below) | same as CUDA | `[[thread_index_in_simdgroup]]` param attribute | `subgroup_invocation_id` builtin | `gl_SubgroupInvocationID` |
+| `.warp.sync()` | `__syncwarp(mask)` | `__builtin_amdgcn_wave_barrier()` | `simdgroup_barrier(mem_flags::mem_none)` | `subgroupBarrier()` | `subgroupBarrier()` |
+| `.warp.shuffle_down/up/xor` | `__shfl_down_sync`/`__shfl_up_sync`/`__shfl_xor_sync` | `__shfl_down`/`__shfl_up`/`__shfl_xor` | `simd_shuffle_down`/`simd_shuffle_up`/`simd_shuffle_xor` | `subgroupShuffleDown`/`subgroupShuffleUp`/`subgroupShuffleXor` | `subgroupShuffleDown`/`subgroupShuffleUp`/`subgroupShuffleXor` |
+| `.warp.shuffle(v, lane)` | `__shfl_sync` | `__shfl` | `simd_shuffle` | `subgroupShuffle` | `subgroupShuffle` |
 
 **Mask handling (CUDA/ROCm), decided here rather than left open**: CUDA's
 `_sync` shuffle/barrier intrinsics (post-Volta) require an explicit

@@ -3042,10 +3042,10 @@ fn gpu_warp_method_call(method: &str, args: &[String], mode: WarpMode) -> Option
     match (method, mode) {
         ("sync", WarpMode::Real)     => Some("subgroupBarrier()".into()),
         ("sync", WarpMode::Emulated) => Some("workgroupBarrier()".into()),
-        ("shuffle_down" | "shuffleDown", WarpMode::Real) => Some(format!("subgroupShuffleDown({}, {})", args[0], args[1])),
-        ("shuffle_up" | "shuffleUp", WarpMode::Real)     => Some(format!("subgroupShuffleUp({}, {})", args[0], args[1])),
-        ("shuffle_xor" | "shuffleXor", WarpMode::Real)   => Some(format!("subgroupShuffleXor({}, {})", args[0], args[1])),
-        ("shuffle", WarpMode::Real)      => Some(format!("subgroupShuffle({}, {})", args[0], args[1])),
+        ("shuffle_down" | "shuffleDown", WarpMode::Real) => Some(format!("subgroupShuffleDown({}, u32({}))", args[0], args[1])),
+        ("shuffle_up" | "shuffleUp", WarpMode::Real)     => Some(format!("subgroupShuffleUp({}, u32({}))", args[0], args[1])),
+        ("shuffle_xor" | "shuffleXor", WarpMode::Real)   => Some(format!("subgroupShuffleXor({}, u32({}))", args[0], args[1])),
+        ("shuffle", WarpMode::Real)      => Some(format!("subgroupShuffle({}, u32({}))", args[0], args[1])),
         _ => None,
     }
 }

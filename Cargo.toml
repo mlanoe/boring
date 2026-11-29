@@ -42,3 +42,4 @@ debug = "line-tables-only"
 [dev-dependencies]
 # `tests/wgpu_codegen.rs` validates emitted WGSL (fixed-point lowering) with the real front end + validator.
 naga = { version = "25", default-features = false, features = ["wgsl-in"] }
+shaderc = "0.10"

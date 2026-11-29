@@ -54,6 +54,7 @@ pub mod kernel;
 pub mod cuda;
 pub mod metal;
 pub mod wgpu;
+pub mod vulkan;
 pub mod rocm;
 pub mod simd;
 mod simd_display;

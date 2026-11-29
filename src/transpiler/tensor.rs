@@ -14,6 +14,7 @@ pub(super) enum Dialect {
     Metal,
     MetalNative,
     Wgsl,
+    Glsl,
 }
 
 /// Render expressions with the owning backend so field renames are preserved.
@@ -131,6 +132,7 @@ fn scalar_source(
     col: &str,
 ) -> String {
     let wgsl = matches!(dialect, Dialect::Wgsl);
+    let glsl = matches!(dialect, Dialect::Glsl);
     // All temporaries live in a new scope. Avoid hiding operands or origins.
     let mut prefix = "bp_tensor_".to_string();
     while buffers.iter().any(|v| v.contains(&prefix))
@@ -152,17 +154,24 @@ fn scalar_source(
             "bp_bdim",
             "storageBarrier();\nworkgroupBarrier();",
         ),
+        Dialect::Glsl => (
+            "bp_tid",
+            "bp_bdim",
+            "memoryBarrierBuffer();\nbarrier();",
+        ),
     };
     let declaration = |name: &str, value: String| {
         if wgsl {
             format!("let {}: i32 = {};", v(name), value)
+        } else if glsl {
+            format!("int {} = {};", v(name), value)
         } else {
             format!("const int64_t {} = {};", v(name), value)
         }
     };
     let component = |base: &str, axis: &str| {
-        if wgsl {
-            format!("i32({base}.{axis})")
+        if wgsl || glsl {
+            format!("int({base}.{axis})").replace("int(", if wgsl { "i32(" } else { "int(" })
         } else {
             format!("(int64_t){base}.{axis}")
         }
@@ -192,6 +201,16 @@ fn scalar_source(
                 v(name),
                 step
             )
+        } else if glsl {
+            format!(
+                "for (int {} = {}; {} < {}; {} += {}) {{",
+                v(name),
+                start,
+                v(name),
+                limit,
+                v(name),
+                step
+            )
         } else {
             format!(
                 "for (int64_t {} = {}; {} < {}; {} += {}) {{",
@@ -207,6 +226,8 @@ fn scalar_source(
     let access = |buffer: &str, index: String| {
         if wgsl {
             format!("{buffer}[u32({index})]")
+        } else if glsl {
+            format!("{buffer}[uint({index})]")
         } else {
             format!("{buffer}[{index}]")
         }
@@ -223,7 +244,9 @@ fn scalar_source(
     };
     let half = op.element == TensorElement::Float16;
     let initial = if op.accumulate {
-        if wgsl && half { format!("f32({dst})") } else { dst.clone() }
+        if wgsl && half { format!("f32({dst})") }
+        else if glsl && half { format!("float({dst})") }
+        else { dst.clone() }
     } else {
         "0.0".into()
     };
@@ -279,12 +302,16 @@ fn scalar_source(
     lines.push(loop_head("k", "0", op.k, "1"));
     let (left, right) = if wgsl && half {
         (format!("f32({left})"), format!("f32({right})"))
+    } else if glsl && half {
+        (format!("float({left})"), format!("float({right})"))
     } else {
         (left, right)
     };
     lines.push(format!("{} += {left} * {right};", v("sum")));
     lines.push("}".into());
-    let result = if wgsl && half { format!("f16({})", v("sum")) } else { v("sum") };
+    let result = if wgsl && half { format!("f16({})", v("sum")) }
+        else if glsl && half { format!("float16_t({})", v("sum")) }
+        else { v("sum") };
     lines.push(format!("{dst} = {result};"));
     lines.extend([
         "}".into(),
@@ -323,6 +350,7 @@ mod tests {
                 "threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);",
             ),
             (Dialect::Wgsl, "storageBarrier();\nworkgroupBarrier();"),
+            (Dialect::Glsl, "memoryBarrierBuffer();\nbarrier();"),
         ] {
             let source = scalar_source(
                 &op,

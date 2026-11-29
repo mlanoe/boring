@@ -1,0 +1,236 @@
+# Copyright (C) 2026 Mickaël LANOË
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# This file is part of Boring.
+# Boring is free software: you can redistribute it and/or modify it
+# under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# See the LICENSE file at the project root for the full text.
+
+# Boring standard library — boring.ecs_world
+#
+# Core ECS entity/component/resource storage (`Component`, `Resource`, `Event`,
+# `Entity`, `World`), separated from Bevy compatibility stubs (`Text`, `Window`,
+# `Sprite`, etc.) so UI/application runtimes can share `World` and `Entity`
+# without symbol collisions.
+
+pub trait Component:
+    pass
+
+pub trait Resource:
+    pass
+
+pub trait Event:
+    pass
+
+pub struct Entity:
+    pub int id = 0
+    pub int generation = 0
+
+    req int index():
+        id
+
+    req bool isSame(Entity other):
+        id == other.id and generation == other.generation
+
+pub struct World:
+    var int next_id = 0
+    var int tick = 1
+    var mut [int] generations = []
+    var mut [bool] alive = []
+    var mut [{string = Component'shared}] components = []
+    var mut [{string = Component'actor}] actor_components = []
+    var mut [{string = int}] added_ticks = []
+    var mut [{string = int}] changed_ticks = []
+    var mut {string = Resource'shared} resources = {=}
+    var mut [int] free_ids = []
+    var mut [int] pending_free_ids = []
+
+    pub type req World startingAt(int first_id):
+        mut w = World()
+        var int i = 0
+        while i < first_id:
+            w.next_id += 1
+            w.generations.push(0)
+            w.alive.push(false)
+            w.components.push({=})
+            w.actor_components.push({=})
+            w.added_ticks.push({=})
+            w.changed_ticks.push({=})
+            i += 1
+        w
+
+    pub def Entity spawnEmpty():
+        if !free_ids.isEmpty():
+            let idx = free_ids[free_ids.count() - 1]
+            free_ids = free_ids.slice(0, free_ids.count() - 1)
+            let gen = generations[idx]
+            alive[idx] = true
+            components[idx] = {=}
+            actor_components[idx] = {=}
+            added_ticks[idx] = {=}
+            changed_ticks[idx] = {=}
+            return Entity(id = idx, generation = gen)
+        let idx = next_id
+        next_id += 1
+        generations.push(0)
+        alive.push(true)
+        components.push({=})
+        actor_components.push({=})
+        added_ticks.push({=})
+        changed_ticks.push({=})
+        Entity(id = idx, generation = 0)
+
+    pub req bool isAlive(Entity e):
+        if e.id < 0 or e.id >= alive.count():
+            return false
+        alive[e.id] and generations[e.id] == e.generation
+
+    pub req Entity? entityAt(int id):
+        if id < 0 or id >= alive.count():
+            return nil
+        if !alive[id]:
+            return nil
+        Entity(id = id, generation = generations[id])
+
+    def bool retireEntity(Entity e):
+        if !self.isAlive(e):
+            return false
+        alive[e.id] = false
+        generations[e.id] += 1
+        components[e.id] = {=}
+        actor_components[e.id] = {=}
+        added_ticks[e.id] = {=}
+        changed_ticks[e.id] = {=}
+        true
+
+    pub def void despawn(Entity e):
+        if self.retireEntity(e):
+            free_ids.push(e.id)
+
+    # Retires `e` immediately (invalidating existing `Entity` handles and clearing components)
+    # while deferring `e.id` reuse until `flushFreeIds()` is called (one-pass delayed recycling).
+    pub def void despawnDeferred(Entity e):
+        if self.retireEntity(e):
+            pending_free_ids.push(e.id)
+
+    pub def void flushFreeIds():
+        for id in pending_free_ids:
+            free_ids.push(id)
+        pending_free_ids = []
+
+    def void recordComponentTicks(int id, string type_name, bool already):
+        if !already:
+            added_ticks[id].insert(type_name, tick)
+        changed_ticks[id].insert(type_name, tick)
+
+    pub def void insertComponent(Entity e, string type_name, Component'shared comp):
+        if !self.isAlive(e):
+            return
+        let already = components[e.id].contains(type_name)
+        components[e.id].insert(type_name, comp)
+        self.recordComponentTicks(e.id, type_name, already)
+
+    pub def void insertActorComponent(Entity e, string type_name, Component'actor comp):
+        if !self.isAlive(e):
+            return
+        let already = actor_components[e.id].contains(type_name)
+        actor_components[e.id].insert(type_name, comp)
+        self.recordComponentTicks(e.id, type_name, already)
+
+    pub def void removeComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return
+        components[e.id].remove(type_name)
+        if !actor_components[e.id].contains(type_name):
+            added_ticks[e.id].remove(type_name)
+            changed_ticks[e.id].remove(type_name)
+
+    pub def void removeActorComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return
+        actor_components[e.id].remove(type_name)
+        if !components[e.id].contains(type_name):
+            added_ticks[e.id].remove(type_name)
+            changed_ticks[e.id].remove(type_name)
+
+    pub req bool hasComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return false
+        components[e.id].contains(type_name) or actor_components[e.id].contains(type_name)
+
+    pub req bool hasActorComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return false
+        actor_components[e.id].contains(type_name)
+
+    pub req Component'shared? getComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return nil
+        components[e.id].get(type_name)
+
+    pub req Component'actor? getActorComponent(Entity e, string type_name):
+        if !self.isAlive(e):
+            return nil
+        actor_components[e.id].get(type_name)
+
+    pub def void markChanged(Entity e, string type_name):
+        if !self.isAlive(e):
+            return
+        if components[e.id].contains(type_name) or actor_components[e.id].contains(type_name):
+            changed_ticks[e.id].insert(type_name, tick)
+
+    req bool isAdded(Entity e, string type_name):
+        if !self.isAlive(e):
+            return false
+        match added_ticks[e.id].get(type_name):
+            Some(t): t == tick
+            None: false
+
+    req bool isChanged(Entity e, string type_name):
+        if !self.isAlive(e):
+            return false
+        match changed_ticks[e.id].get(type_name):
+            Some(t): t == tick
+            None: false
+
+    pub req [Entity] queryEntities([string] with_types, [string] without_types):
+        var mut [Entity] result = []
+        var int i = 0
+        while i < alive.count():
+            if alive[i]:
+                var bool ok = true
+                for t in with_types:
+                    if !components[i].contains(t) and !actor_components[i].contains(t):
+                        ok = false
+                        break
+                if ok:
+                    for t in without_types:
+                        if components[i].contains(t) or actor_components[i].contains(t):
+                            ok = false
+                            break
+                if ok:
+                    result.push(Entity(id = i, generation = generations[i]))
+            i += 1
+        result
+
+    pub def void insertResource(string name, Resource'shared res):
+        resources.insert(name, res)
+
+    pub req Resource'shared? getResource(string name):
+        resources.get(name)
+
+    req bool hasResource(string name):
+        resources.contains(name)
+
+    pub def void advanceTick():
+        tick += 1
+
+    req int entityCount():
+        var int count = 0
+        for a in alive:
+            if a:
+                count += 1
+        count

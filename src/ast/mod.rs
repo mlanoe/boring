@@ -904,13 +904,25 @@ impl LetStmt {
         })
     }
 
-    /// Returns `true` if this `let` is a `@schedule(Startup)` / `@startup` entity declaration.
+    /// Returns `true` if `value` is an `Entity(...)` call expression.
+    pub fn is_entity_init(&self) -> bool {
+        matches!(
+            &self.value,
+            Some(Expr { kind: ExprKind::Call(callee, _), .. })
+            if matches!(&callee.kind, ExprKind::Var(n) if n == "Entity")
+        )
+    }
+
+    /// Returns `true` if this `let` is a `@schedule(Startup)` / `@startup` entity declaration,
+    /// or a bare module-level `let x = Entity(...)` declaration.
     pub fn is_startup_entity(&self) -> bool {
-        self.attrs.iter().any(|a| {
+        let has_startup_attr = self.attrs.iter().any(|a| {
             a.name.eq_ignore_ascii_case("startup")
                 || (a.name.eq_ignore_ascii_case("schedule")
                     && a.args.iter().any(|x| x.eq_ignore_ascii_case("startup")))
-        })
+        });
+        has_startup_attr
+            || (!self.has_schedule_attr() && !self.is_resource && self.is_entity_init())
     }
 
     /// Returns `true` if this `let` is a module-level `let x = Asset.add(...)` handle declaration.

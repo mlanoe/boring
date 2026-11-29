@@ -1370,7 +1370,11 @@ impl Checker {
                         s.col,
                     );
                 }
-                self.check_let_stmt(s);
+                if !s.has_schedule_attr() && s.is_startup_entity() {
+                    self.check_startup_entity_let(s, false);
+                } else {
+                    self.check_let_stmt(s);
+                }
             }
             Item::Fn(f)     => { self.check_di_provider_attrs(f); self.check_api_fn(f); self.check_fn(f); }
             Item::Struct(s) => { self.check_api_struct(s); self.check_struct(s) }
@@ -2787,23 +2791,39 @@ impl Checker {
         if !s.has_schedule_attr() {
             return false;
         }
-        let has_non_startup = s.attrs.iter().any(|a| {
-            matches!(
-                a.name.to_ascii_lowercase().as_str(),
-                "update" | "fixedupdate" | "fixed_update" | "postupdate" | "post_update" | "render"
-            ) || (a.name.eq_ignore_ascii_case("schedule")
-                && (a.args.is_empty() || a.args.iter().any(|x| !x.eq_ignore_ascii_case("startup"))))
-        });
-        if has_non_startup || !s.is_startup_entity() {
-            self.error(
-                "`@schedule(...)` on a `let` binding only supports `Startup` (recurring schedules like `Update` or `FixedUpdate` are not allowed)".to_string(),
-                s.line,
-                s.col,
-            );
+        self.check_startup_entity_let(s, true);
+        true
+    }
+
+    fn check_startup_entity_let(&mut self, s: &LetStmt, require_startup_attr: bool) {
+        if require_startup_attr {
+            let has_non_startup = s.attrs.iter().any(|a| {
+                matches!(
+                    a.name.to_ascii_lowercase().as_str(),
+                    "update" | "fixedupdate" | "fixed_update" | "postupdate" | "post_update" | "render"
+                ) || (a.name.eq_ignore_ascii_case("schedule")
+                    && (a.args.is_empty() || a.args.iter().any(|x| !x.eq_ignore_ascii_case("startup"))))
+            });
+            let has_startup_attr = s.attrs.iter().any(|a| {
+                a.name.eq_ignore_ascii_case("startup")
+                    || (a.name.eq_ignore_ascii_case("schedule")
+                        && a.args.iter().any(|x| x.eq_ignore_ascii_case("startup")))
+            });
+            if has_non_startup || !has_startup_attr {
+                self.error(
+                    "`@schedule(...)` on a `let` binding only supports `Startup` (recurring schedules like `Update` or `FixedUpdate` are not allowed)".to_string(),
+                    s.line,
+                    s.col,
+                );
+            }
         }
         if !matches!(s.binding, BindingKind::Let) || s.var_mut {
             self.error(
-                "`@schedule(Startup)` entity declarations must use `let`, not `var` or `mut`".to_string(),
+                if require_startup_attr {
+                    "`@schedule(Startup)` entity declarations must use `let`, not `var` or `mut`".to_string()
+                } else {
+                    "module-level `Entity(...)` declarations must use `let`, not `var` or `mut`".to_string()
+                },
                 s.line,
                 s.col,
             );
@@ -2848,7 +2868,6 @@ impl Checker {
             Some(Type::Named("Entity".to_string())),
             None,
         );
-        true
     }
 
     fn check_let_stmt(&mut self, s: &LetStmt) {

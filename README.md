@@ -67,6 +67,7 @@ Boring compiles the same source to several distinct Rust targets — from usersp
 | `boring build --target rocm` | Rust + HIP C++ (AMD) | GPU compute |
 | `boring build --target metal` | Rust + MSL (Apple Silicon/macOS) | GPU compute |
 | `boring build --target wgpu` | Rust + WGSL (any DX12/Vulkan/Metal GPU) | GPU compute, cross-platform |
+| `boring build --target vulkan` | Rust + GLSL → SPIR-V + `ash` (Vulkan 1.2+) | GPU compute, native subgroups |
 | `boring build --target simd` | Rust + native CPU SIMD | CPU compute, no GPU required |
 | `boring build --target all` / `--target cuda,metal` | one Rust crate, several backends | backend picked at run time |
 | `boring build --mode managed` | Rust std + tokio | managed memory (unqualified `T` → `Arc<Mutex<T>>`) |
@@ -107,6 +108,7 @@ The same source targets four backends, chosen purely by build flag:
 | `--target rocm` | Windows / Linux | AMD only |
 | `--target metal` | macOS only | Apple / Intel Mac |
 | `--target wgpu` | Windows / Linux / macOS | Any DirectX 12, Vulkan, or Metal GPU |
+| `--target vulkan` | Windows / Linux | Any Vulkan 1.2+ GPU (native `GL_KHR_shader_subgroup_shuffle` + `VK_EXT_subgroup_size_control`) |
 
 Ownership qualifiers carry the host/device split: `'unified` (zero-copy managed memory), `'global` (device-only), bare `'actor` (shared/threadgroup/workgroup memory), `'const` (read-only constant memory), and `'actor'global`/`'actor'unified` for atomics — each mapped to the right construct per backend (`cudaMallocManaged` + `__shared__` on CUDA, `MTLStorageModeShared` + `threadgroup` on Metal, `storage`/`workgroup` buffers on wgpu, and so on).
 
@@ -117,7 +119,7 @@ cd main_rust && cargo run
 
 Several backends can share one binary: `--target all` (everything this host can build) or a list such as `--target cuda,metal`. The program runs on the CPU and each kernel launch is routed at run time to the best backend that can run it (ranked at start-up by a cached benchmark, discounted by how many other boring programs already use that backend), staying on the CPU when the launch is too small to be worth the transfer. `BORING_BACKEND=wgpu,simd` forces an order, `BORING_BENCH=off` disables the ranking, and `BORING_BACKEND=list` shows what is available. See [`docs/multi-target.md`](docs/multi-target.md).
 
-See [`docs/gpu-module.md`](docs/gpu-module.md) for the full language reference (kernel structs, generics, qualifier inference), and [`docs/cuda-module.md`](docs/cuda-module.md), [`docs/rocm-backend.md`](docs/rocm-backend.md), [`docs/metal-backend.md`](docs/metal-backend.md), [`docs/wgpu-backend.md`](docs/wgpu-backend.md), and [`docs/simd-backend.md`](docs/simd-backend.md) for backend-specific codegen.
+See [`docs/gpu-module.md`](docs/gpu-module.md) for the full language reference (kernel structs, generics, qualifier inference), and [`docs/cuda-module.md`](docs/cuda-module.md), [`docs/rocm-backend.md`](docs/rocm-backend.md), [`docs/metal-backend.md`](docs/metal-backend.md), [`docs/wgpu-backend.md`](docs/wgpu-backend.md), [`docs/vulkan-backend.md`](docs/vulkan-backend.md), and [`docs/simd-backend.md`](docs/simd-backend.md) for backend-specific codegen.
 
 ---
 
@@ -374,13 +376,14 @@ boring/
 │       ├── rocm/            # GPU backend → HIP C++ (AMD)
 │       ├── metal/           # GPU backend → Metal Shading Language
 │       ├── wgpu/            # GPU backend → WGSL (cross-platform)
+│       ├── vulkan/          # GPU backend → GLSL compute → SPIR-V + ash
 │       └── kernel/          # Kernel backend → Rust-for-Linux (no_std)
 ├── stdlib/                  # First-party `use boring.<module>` standard library
 ├── docs/
 │   ├── book.md              # Full language reference (Boring only, no Rust required)
 │   ├── rust-mapping.md      # Companion reference: exact Boring → Rust codegen
 │   ├── gpu-module.md        # GPU computing language reference
-│   ├── cuda-module.md / rocm-backend.md / metal-backend.md / wgpu-backend.md  # Per-backend codegen
+│   ├── cuda-module.md / rocm-backend.md / metal-backend.md / wgpu-backend.md / vulkan-backend.md  # Per-backend codegen
 │   ├── cross-project-code-sharing-gap.md  # Dependency system design + known limitations
 │   └── linux-target.md     # Boring → Rust-for-Linux mapping
 ├── spec/
