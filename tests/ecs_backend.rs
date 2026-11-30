@@ -1102,6 +1102,56 @@ def check_fb(Framebuffer fb):
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+// Regression test for two silent losses of stdlib codegen under `--ecs boring` that only a
+// real `cargo build` of `breakout-boring` caught (the sibling-project tests below skip in a
+// git worktree, so this one needs no sibling):
+//  - the hardcoded `Vec2::ONE` / `Mul<f32> for Vec2` injection is guarded on the real
+//    stdlib `Vec2`'s `float32` fields (so a user's own float-fielded `Vec2` is left alone), but
+//    the stdlib's field types reach that guard as `Named("float32")`, which a strict
+//    `Type::Float32` match never accepted: E0599 `Vec2::ONE`, E0369 `Vec2 * f32`.
+//  - a component only ever mentioned inside a trailing-block `Entity(..., X(), ...):` call
+//    (`ExprKind::TrailingArrayBlock` when `infer_ecs_components` runs, before the block is
+//    desugared into a plain `Call`) was never inferred as a component: E0277 `X: Component`.
+#[test]
+fn stdlib_vec2_constants_and_trailing_block_entity_components_under_boring_backend() {
+    let dir = std::env::temp_dir().join(format!("boring_ecs_stdlib_guards_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("game.br");
+    std::fs::write(
+        &file,
+        r#"
+data Marker:
+    pass
+
+data Child:
+    pass
+
+let root = Entity(Marker()):
+    Entity(Child())
+
+@game
+data G:
+    string title = "g"
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .current_dir(&dir)
+        .args(["build", "--ecs", "boring", "--emit-rust", "game.br"])
+        .output()
+        .expect("failed to build with --ecs boring");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let rs = String::from_utf8_lossy(&out.stdout);
+    assert!(rs.contains("impl Vec2 { pub const ONE: Vec2"), "stdlib Vec2 lost its ONE constant");
+    assert!(rs.contains("impl std::ops::Mul<f32> for Vec2"), "stdlib Vec2 lost its Mul<f32> impl");
+    assert!(rs.contains("impl Component for Marker {}"), "component used only in a trailing-block Entity(...) not inferred");
+    assert!(rs.contains("impl Component for Child {}"), "component in the nested child Entity(...) not inferred");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn breakout_boring_window_transpiles_cleanly() {
     let breakout_src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1137,7 +1187,11 @@ fn breakout_boring_window_transpiles_cleanly() {
     let main_rs = std::fs::read_to_string(dir.join("src/main.rs")).unwrap();
     assert!(main_rs.contains("pub fn run_ecs_window("), "expected run_ecs_window");
     assert!(main_rs.contains("pub fn render_ecs_2d("), "expected render_ecs_2d");
-    assert!(main_rs.contains("pub fn spawn_ball("), "expected spawn_ball");
+    // `breakout.br` declares its ball/paddle/walls as declarative `let ball = Entity(...)`
+    // Startup entities (no `spawn_ball` function any more); `spawn_bricks` is still a real
+    // `@schedule(Startup)` function and `__e_ball` is the declarative entity's spawn block.
+    assert!(main_rs.contains("pub fn spawn_bricks("), "expected spawn_bricks");
+    assert!(main_rs.contains("let __e_ball = "), "expected the declarative `ball` Startup entity");
     assert!(main_rs.contains("pub fn play_collision_sound("), "expected play_collision_sound");
 
     let ecs_rs = std::fs::read_to_string(dir.join("src/ecs.rs")).unwrap();

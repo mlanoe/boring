@@ -511,7 +511,7 @@ impl<'a> HostEmitter<'a> {
                         let val = scalar_inits
                             .get(&f.name)
                             .map(|p| format!("({}) as {}", p, host_ty))
-                            .or_else(|| f.default.as_ref().map(|d| emit_scalar_default(d)))
+                            .or_else(|| f.default.as_ref().map(emit_scalar_default))
                             .unwrap_or_else(|| format!("{}::default()", host_ty));
                         self.line(&format!("            {}: {},", f.name, val));
                     }
@@ -522,7 +522,7 @@ impl<'a> HostEmitter<'a> {
                         let val = scalar_inits
                             .get(&f.name)
                             .map(|p| format!("({}) as {}", p, host_ty))
-                            .or_else(|| f.default.as_ref().map(|d| emit_scalar_default(d)))
+                            .or_else(|| f.default.as_ref().map(emit_scalar_default))
                             .unwrap_or_else(|| format!("{}::default()", host_ty));
                         self.line(&format!("            {}: {},", f.name, val));
                     }

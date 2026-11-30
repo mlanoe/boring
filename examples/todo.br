@@ -123,7 +123,7 @@ req print_menu():
 
 # --- Ajoute des tâches en parallèle avec un sémaphore ---
 task void add_tasks_in_parallel_with_semaphore(
-    var TodoList'actor'task todo_list,
+    mut TodoList'actor'task todo_list,
     Metrics'shared metrics,
     uint count,
     uint max_concurrent
@@ -144,7 +144,7 @@ task void add_tasks_in_parallel_with_semaphore(
 
 # --- Complète des tâches en parallèle avec des canaux ---
 task void complete_tasks_with_channels(
-    var TodoList'actor'task todo_list,
+    mut TodoList'actor'task todo_list,
     Metrics'shared metrics
 ):
     let sender, receiver = channel(32)
@@ -220,7 +220,7 @@ task void add_and_complete_tasks(
         future.wait
   
 task def void main():
-    let todo_list'actor'task = TodoList()
+    mut todo_list'actor'task = TodoList()
     let metrics'shared = Metrics()
     let file_path = "tasks.txt"
 
@@ -316,7 +316,7 @@ mod tests:
 
     @test
     task test_parallel_tasks_with_semaphore():
-        let todo_list'actor'task = TodoList()
+        mut todo_list'actor'task = TodoList()
         let metrics'shared = Metrics()
         (task:
             add_tasks_in_parallel_with_semaphore(
@@ -331,7 +331,7 @@ mod tests:
 
     @test
     task test_timeout_and_cancellation():
-        let todo_list'actor'task = TodoList()
+        mut todo_list'actor'task = TodoList()
         let metrics'shared = Metrics()
         (task:
             add_tasks_with_timeout_and_cancellation(

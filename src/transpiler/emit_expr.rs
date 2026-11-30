@@ -2510,7 +2510,7 @@ impl Transpiler {
                 let half = |e: &Expr| format!("half::f16::from_f32(({}) as f32)", self.emit_expr(e));
                 let ls = if l_is_f16 { self.emit_expr(l) } else { half(l) };
                 let rs = if r_is_f16 { self.emit_expr(r) } else { half(r) };
-                return format!("({} {} {})", ls, binop_str(op), rs);
+                return fmt_binop(ls, op, rs);
             }
             // `half::f16` only implements comparisons against itself in Rust,
             // while Boring numeric comparisons allow the same mixed-width forms
@@ -2528,7 +2528,7 @@ impl Transpiler {
                 if is_numeric(l) && is_numeric(r) {
                     let ls = self.emit_math_operand(l, "f64");
                     let rs = self.emit_math_operand(r, "f64");
-                    return format!("({} {} {})", ls, binop_str(op), rs);
+                    return fmt_binop(ls, op, rs);
                 }
             }
             let l_is_float_lit = matches!(l.kind, ExprKind::Float(_));
@@ -2540,7 +2540,7 @@ impl Transpiler {
                 let rs_raw = self.emit_expr(r);
                 let ls = if l_is_int_lit { format!("{}_f64", ls_raw) } else { ls_raw };
                 let rs = if r_is_int_lit { format!("{}_f64", rs_raw) } else { rs_raw };
-                return format!("({} {} {})", ls, binop_str(op), rs);
+                return fmt_binop(ls, op, rs);
             }
             // Bare int literal against a float-*typed* (non-literal) operand, e.g.
             // `1 < b` / `1 + b` where `b: float`. Rust's numeric-literal inference
@@ -2557,7 +2557,7 @@ impl Transpiler {
                         let rs_raw = self.emit_expr(r);
                         let ls = if l_is_int_lit { format!("{}_{}", ls_raw, other_ty) } else { ls_raw };
                         let rs = if r_is_int_lit { format!("{}_{}", rs_raw, other_ty) } else { rs_raw };
-                        return format!("({} {} {})", ls, binop_str(op), rs);
+                        return fmt_binop(ls, op, rs);
                     }
                 }
             }
@@ -2568,7 +2568,7 @@ impl Transpiler {
                     let rs_raw = self.emit_expr(r);
                     let ls = if l_ty != wider { format!("({} as {})", ls_raw, wider) } else { ls_raw };
                     let rs = if r_ty != wider { format!("({} as {})", rs_raw, wider) } else { rs_raw };
-                    return format!("({} {} {})", ls, binop_str(op), rs);
+                    return fmt_binop(ls, op, rs);
                 }
             }
         }
@@ -2715,7 +2715,7 @@ impl Transpiler {
                 let (lb, rb) = (ref_bound_bare(l, &ls), ref_bound_bare(r, &rs));
                 let ls = if lb && !rb && !self.is_borrowed_param_expr(r) { format!("(*{})", ls) } else { ls };
                 let rs = if rb && !lb && !self.is_borrowed_param_expr(l) { format!("(*{})", rs) } else { rs };
-                return format!("({} {} {})", ls, binop_str(op), rs);
+                return fmt_binop(ls, op, rs);
             }
         }
         let ls = self.emit_expr(l);
@@ -2741,10 +2741,10 @@ impl Transpiler {
             if l_ref != r_ref && !(l_ref && ref_bound(r)) && !(r_ref && ref_bound(l)) {
                 let ls = if l_ref { format!("(*{})", ls) } else { ls };
                 let rs = if r_ref { format!("(*{})", rs) } else { rs };
-                return format!("({} {} {})", ls, binop_str(op), rs);
+                return fmt_binop(ls, op, rs);
             }
         }
-        format!("({} {} {})", ls, binop_str(op), rs)
+        fmt_binop(ls, op, rs)
     }
 
     /// The Rust integer type of `e` when statically known: a typed local or field (explicit

@@ -50,8 +50,10 @@ fn implementer_param_not_matching_the_trait_contract_is_diagnosed() {
 fn immutable_binding_passed_to_a_mut_trait_param_is_diagnosed() {
     let stderr = build_error("tests/cases/error_trait_mut_immutable_arg.br");
     assert!(
-        stderr.contains("cannot pass `first` to a `mut` parameter"),
-        "expected the `let` -> `mut` diagnostic, got:\n{}", stderr
+        stderr.contains("cannot pass `first` (immutable (`let`)) to the `mut` parameter")
+            && stderr.contains("`var` ≥ `mut` ≥ `let`")
+            && stderr.contains("declare `first` as `mut` or `var mut`"),
+        "expected the `let` -> `mut` hierarchy diagnostic, got:\n{}", stderr
     );
 }
 

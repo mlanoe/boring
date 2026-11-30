@@ -403,7 +403,7 @@ boring/
 The complete language reference is in [`docs/book.md`](docs/book.md).
 It covers every construct with Boring source and explanatory notes — no Rust knowledge required.
 For the exact Rust code each construct compiles to, see the companion [`docs/rust-mapping.md`](docs/rust-mapping.md).
-Native ECS (`data` / `@component` / `@resource` types, `where`-filtered systems, `query` expressions and `@game` app bootstrapping, lowered to Bevy) is described in [`docs/ecs.md`](docs/ecs.md).
+Native ECS (`data` / `@component` / `@resource` types, `where`-filtered systems, `query` expressions and `@game` app bootstrapping; runs in the interpreter and builds on Boring's own pure-Boring ECS by default, or on Bevy with `--ecs bevy`) is described in [`docs/ecs.md`](docs/ecs.md).
 
 ---
 

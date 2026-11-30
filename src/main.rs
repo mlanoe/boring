@@ -1891,7 +1891,7 @@ Flags:
     --linux                 Emit a Linux kernel (Rust-for-Linux, no_std) project
     --mode <m>              Memory mode: strict (default) or managed
     --threading <t>         multi (default) or single
-    --ecs <backend>         ECS backend: bevy (default) or boring
+    --ecs <backend>         ECS backend: boring (default) or bevy
     --window                Open a native 2D window when using --ecs boring
     --output-dir <dir>      Directory to write the generated project into
     --inline-auto-bytes <n> Size threshold for automatic 'inline qualifier inference

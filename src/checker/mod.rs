@@ -163,6 +163,16 @@ struct Binding {
     /// to `true` for every binding form that isn't tracked, so an untracked name is never
     /// rejected. Only meaningful together with `builtin_collection`.
     content_mutable: bool,
+    /// `true` for a name bound by the language itself rather than by a declaration the
+    /// user wrote: a `for`/comprehension/`query` iteration variable, a `match` arm or
+    /// `if`/`guard` `let` pattern binding. The grammar has no way to spell `mut`/`var` on
+    /// these, so their kind is always `Let` — which must NOT be read as "the user chose
+    /// immutable" by the `var` ≥ `mut` ≥ `let` parameter-passing check
+    /// (`report_mut_hierarchy_violations`): a loop variable over a collection of shared
+    /// handles (`for x in handles: bump(x)`, `bump(mut Counter'actor c)`) would otherwise
+    /// be unpassable with no way to fix it. Whether the element may be mutated is governed
+    /// by the iterated collection's own type (`[mut T]`, `T'actor`), never by this binding.
+    implicit: bool,
 }
 
 /// Enough of a free function's signature to validate a call's arity and
@@ -461,11 +471,21 @@ impl Checker {
         self.define_typed(name, kind, None);
     }
 
+    /// Defines a binding introduced by the language rather than by a user-written
+    /// declaration (loop/comprehension/query variable, pattern binding): always `Let`,
+    /// flagged `implicit` so the parameter-passing hierarchy check leaves it alone.
+    fn define_implicit(&mut self, name: &str) {
+        self.define_typed(name, BindingKind::Let, None);
+        if let Some(b) = self.scopes.last_mut().and_then(|sc| sc.get_mut(name)) {
+            b.implicit = true;
+        }
+    }
+
     fn define_typed(&mut self, name: &str, kind: BindingKind, ty: Option<Type>) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), Binding {
                 kind, ty, resident_from_field: false, kernel_type: None, ctor_type: None,
-                builtin_collection: false, content_mutable: true,
+                builtin_collection: false, content_mutable: true, implicit: false,
             });
         }
     }
@@ -545,6 +565,7 @@ impl Checker {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_string(), Binding {
                 kind, ty, resident_from_field, kernel_type, ctor_type, builtin_collection, content_mutable,
+                implicit: false,
             });
         }
     }
@@ -2521,7 +2542,8 @@ impl Checker {
             if required == 0 { continue; }
             let ExprKind::Var(arg_name) = &a.value.kind else { continue };
             let Some(binding) = self.lookup(arg_name) else { continue };
-            if mut_hierarchy_rank(&binding.kind) >= required { continue; }
+            // A loop/pattern/comprehension variable has no `mut`/`var` spelling: exempt.
+            if binding.implicit || mut_hierarchy_rank(&binding.kind) >= required { continue; }
             found.push((arg_name.clone(), pname.clone(), *rebindable, binding.kind.clone(), a.value.line, a.value.col));
         }
         for (arg_name, pname, rebindable, actual, line, col) in found {
@@ -2717,7 +2739,7 @@ impl Checker {
                 }
                 self.check_expr(&s.iterable);
                 self.push_scope();
-                for v in &s.vars { self.define(v, BindingKind::Let); }
+                for v in &s.vars { self.define_implicit(v); }
                 if let Some(w) = &s.where_expr {
                     self.check_expr(w);
                 }
@@ -2958,6 +2980,7 @@ impl Checker {
                     ctor_type: None,
                     builtin_collection: b.ty.as_ref().is_some_and(is_builtin_collection_type),
                     content_mutable: crate::ast::binding_grants_mut(&b.binding, b.var_mut, b.ty.as_ref()),
+                    implicit: false,
                 });
             }
         }
@@ -2991,7 +3014,7 @@ impl Checker {
                 CondClause::Expr(e)       => self.check_expr(e),
                 CondClause::Let(name, e)  => {
                     self.check_expr(e);
-                    self.define(name, BindingKind::Let);
+                    self.define_implicit(name);
                 }
                 CondClause::LetPat(_, e)  => self.check_expr(e),
             }
@@ -3173,7 +3196,7 @@ impl Checker {
             self.push_scope();
             for pat in &arm.patterns {
                 bind_in_pattern(pat, arm.line, arm.col, &mut |name, _line, _col| {
-                    self.define(name, BindingKind::Let);
+                    self.define_implicit(name);
                 });
             }
             match &arm.body {
@@ -3497,14 +3520,14 @@ impl Checker {
             ExprKind::ArrayComp { expr, var, count } => {
                 self.check_expr(count);
                 self.push_scope();
-                self.define(var, BindingKind::Let);
+                self.define_implicit(var);
                 self.check_expr(expr);
                 self.pop_scope();
             }
             ExprKind::ArrayCompIter { expr, var, iter } => {
                 self.check_expr(iter);
                 self.push_scope();
-                self.define(var, BindingKind::Let);
+                self.define_implicit(var);
                 self.check_expr(expr);
                 self.pop_scope();
             }
@@ -3515,7 +3538,7 @@ impl Checker {
                 self.push_scope();
                 for (var, count) in clauses {
                     self.check_expr(count);
-                    self.define(var, BindingKind::Let);
+                    self.define_implicit(var);
                 }
                 self.check_expr(expr);
                 self.pop_scope();
@@ -3609,7 +3632,7 @@ impl Checker {
                 self.check_expr(&q.iterable);
                 self.push_scope();
                 for v in &q.vars {
-                    self.define(v, BindingKind::Let);
+                    self.define_implicit(v);
                 }
                 if let Some(w) = &q.where_clause {
                     self.check_expr(w);
@@ -5283,6 +5306,45 @@ mod call_mut_hierarchy_tests {
         // Only a bare variable argument is checked — a field, index, or call-result
         // argument is never guessed at.
         assert_ok("struct Box:\n    var int value = 0\ndef fill(mut [int] b):\n    b.push(1)\ndef main():\n    mut Box h = Box(0)\n    fill([1])\n");
+    }
+
+    // A loop / pattern / comprehension variable cannot be written `mut` (the grammar has
+    // no spelling for it), so it is exempt from the hierarchy check — otherwise
+    // `for x in handles: bump(x)` into a `mut` parameter would be unfixable.
+    const BUMP: &str = "struct Counter:\n    var int n = 0\n    def inc():\n        n += 1\ndef bump(mut Counter'actor c):\n    c.inc()\nstruct Runner:\n    def go(mut Counter'actor c):\n        c.inc()\n";
+
+    #[test]
+    fn for_variable_into_mut_param_is_fine() {
+        assert_ok(&format!("{BUMP}def main():\n    let [Counter'actor] hs = []\n    for x in hs:\n        bump(x)\n"));
+    }
+
+    #[test]
+    fn for_variable_into_mut_method_param_is_fine() {
+        assert_ok(&format!("{BUMP}def main():\n    mut r = Runner()\n    let [Counter'actor] hs = []\n    for x in hs:\n        r.go(x)\n"));
+    }
+
+    #[test]
+    fn for_variable_into_var_param_is_fine() {
+        assert_ok("def reseat(var int x):\n    x = 9\ndef main():\n    for i in [1, 2]:\n        reseat(i)\n");
+    }
+
+    #[test]
+    fn match_pattern_variable_into_mut_param_is_fine() {
+        assert_ok(&format!("{BUMP}enum Slot:\n    Full(Counter'actor)\n    Empty\ndef f(Slot s):\n    match s:\n        Full(c): bump(c)\n        Empty: print 0\n"));
+    }
+
+    #[test]
+    fn for_variable_exemption_does_not_leak_to_a_let_local() {
+        // The same name, declared with `let` inside the loop body, is still checked.
+        assert_rejected(
+            &format!("{BUMP}def main():\n    for x in [1]:\n        let c = Counter()\n        bump(c)\n"),
+            "c", "mut",
+        );
+        // And a `let` shadowing the loop variable re-arms the check.
+        assert_rejected(
+            &format!("{BUMP}def main():\n    for c in [1]:\n        let c = Counter()\n        bump(c)\n"),
+            "c", "mut",
+        );
     }
 
     #[test]

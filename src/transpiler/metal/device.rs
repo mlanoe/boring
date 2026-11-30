@@ -3463,6 +3463,22 @@ fn map_builtin_fn(name: &str) -> String {
         // examples/saxpy.br's identical requirement).
         "float16" | "f16" => "(half)".into(),
         "float32" => "(float)".into(),
+        // Integer call-style casts (`int32(b[i])`, `uint8(x)`, ...). Only `int` was
+        // mapped, so `int32(x)` fell through to the `other => other.into()`
+        // passthrough and emitted an undeclared `int32(...)` call in the generated
+        // MSL ("use of undeclared identifier 'int32'", hit by the packed-quantized
+        // tensor decode in `tensor_host.rs`, whose Boring source is shared with the
+        // CUDA/HIP emitters). Mirrors `msl_type`'s `Type::Named` table, which is the
+        // source of truth for the MSL spelling of each width.
+        "uint" | "u64" | "uint64" => "(uint64_t)".into(),
+        "i64" | "int64"           => "(int64_t)".into(),
+        "uint8"   => "(uchar)".into(),
+        "int8"    => "(char)".into(),
+        "int16"   => "(short)".into(),
+        "uint16"  => "(ushort)".into(),
+        "int32"   => "(int)".into(),
+        "uint32"  => "(uint)".into(),
+        "bool"    => "(bool)".into(),
         "abs"   => "abs".into(),
         "min"   => "min".into(),
         "max"   => "max".into(),

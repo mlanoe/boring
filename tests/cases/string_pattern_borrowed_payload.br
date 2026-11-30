@@ -1,0 +1,71 @@
+# A payload bound by `match` over a reused enum local is borrowed (`&Arc<str>`);
+# string pattern-argument methods must still accept it as a needle.
+enum Value:
+    Str(string)
+    Int(int)
+    Nil
+
+int? pos(string s, [Value] args):
+    let arg = args[0] else Value.Str("")
+    let r = match arg:
+        Value.Str(sv):
+            let idx = s.indexOf(sv)
+            idx
+        _:
+            nil
+    print "{r}"
+    match arg:
+        Value.Str(sv2):
+            print sv2
+        _:
+            print "other"
+    r
+
+bool has(string s, Value v):
+    match v:
+        Value.Str(n):
+            s.contains(n) and s.startsWith(n) == false and s.endsWith(n) == false
+        _:
+            false
+
+int pieces(string s, Value v):
+    match v:
+        Value.Str(sep):
+            s.split(sep).length
+        _:
+            0
+
+string swapped(string s, Value from, Value to):
+    match from:
+        Value.Str(a):
+            match to:
+                Value.Str(b):
+                    s.replace(a, b)
+                _:
+                    s
+        _:
+            s
+
+string where_in(string s, Value v):
+    match v:
+        Value.Str(p):
+            if s.startsWith(p):
+                return "prefix"
+            if s.endsWith(p):
+                return "suffix"
+            if s.indexOf(p) != nil:
+                return "inside"
+            "none"
+        _:
+            "none"
+
+print "{pos("hello", [Value.Str("ll")])}"
+print "{pos("hello", [Value.Str("zz")])}"
+print "{pos("hello", [Value.Nil])}"
+print "{has("a-b-c", Value.Str("-"))}"
+print "{pieces("a-b-c", Value.Str("-"))}"
+print "{swapped("a-b-c", Value.Str("-"), Value.Str("+"))}"
+print where_in("hello", Value.Str("he"))
+print where_in("hello", Value.Str("lo"))
+print where_in("hello", Value.Str("ell"))
+print where_in("hello", Value.Str("xy"))

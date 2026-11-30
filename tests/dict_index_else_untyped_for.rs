@@ -73,9 +73,10 @@ fn untyped_dict_index_else_binding_keeps_dict_style_for_loop() {
     let untyped_body = &generated[untyped_start..untyped_end];
 
     assert!(
-        untyped_body.contains("existing.into_iter()"),
+        untyped_body.contains("existing.into_iter()") || untyped_body.contains("existing.iter()"),
         "expected the untyped `let existing = outer[key] else {{=}}` binding's \
-         `for` loop to transpile to plain dict `.into_iter()`, but it didn't — \
+         `for` loop to transpile to a plain dict iteration (`.into_iter()`, or \
+         `.iter()` when the loop only borrows `existing`), but it didn't — \
          generated function:\n{}",
         untyped_body
     );
@@ -91,9 +92,10 @@ fn untyped_dict_index_else_binding_keeps_dict_style_for_loop() {
         .find("fn demo_typed")
         .expect("demo_typed not found in generated source")..];
     assert!(
-        typed_body.contains("existing.into_iter()"),
+        typed_body.contains("existing.into_iter()") || typed_body.contains("existing.iter()"),
         "expected the explicitly-typed `let {{string=string}} existing = ...` \
-         control case to also keep the plain dict `.into_iter()` — generated \
+         control case to also keep the plain dict iteration (`.into_iter()` or \
+         `.iter()`) — generated \
          function:\n{}",
         typed_body
     );

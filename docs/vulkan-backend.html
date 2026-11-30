@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Boring — Vulkan Backend (`--target vulkan`)</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 16px; line-height: 1.7; color: #1a1a2e;
+  background: #f8f9fa;
+}
+.sidebar {
+  position: fixed; top: 0; left: 0; width: 270px; height: 100vh;
+  background: #1a1a2e; color: #c9d1d9; overflow-y: auto;
+  padding: 0 0 2rem 0; z-index: 100;
+}
+.sidebar-header {
+  background: #0f3460; padding: 1.2rem 1.5rem; margin-bottom: 0.5rem;
+}
+.sidebar-header h2 { font-size: 1rem; color: #e94560; font-weight: 700; letter-spacing: 0.03em; }
+.sidebar-header p  { font-size: 0.75rem; color: #8b949e; margin-top: 0.2rem; }
+.sidebar nav a {
+  display: block; padding: 0.3rem 1.5rem; color: #8b949e;
+  text-decoration: none; font-size: 0.875rem; transition: all 0.15s;
+}
+.sidebar nav a:hover { color: #e6edf3; background: rgba(255,255,255,0.05); }
+.sidebar nav a.h2 { font-weight: 600; color: #c9d1d9; margin-top: 0.4rem; }
+.sidebar nav a.h3 { padding-left: 2.5rem; font-size: 0.825rem; }
+.main { margin-left: 270px; padding: 3rem 4rem; max-width: 980px; }
+h1 { font-size: 2.2rem; font-weight: 800; color: #0f3460; margin: 2rem 0 1rem;
+     border-bottom: 3px solid #e94560; padding-bottom: 0.5rem; }
+h2 { font-size: 1.6rem; font-weight: 700; color: #16213e; margin: 2.5rem 0 1rem;
+     border-bottom: 1px solid #dee2e6; padding-bottom: 0.4rem; }
+h3 { font-size: 1.15rem; font-weight: 600; color: #0f3460; margin: 1.8rem 0 0.6rem; }
+h4 { font-size: 1rem;    font-weight: 600; color: #495057; margin: 1.2rem 0 0.4rem; }
+p  { margin-bottom: 1rem; }
+a  { color: #e94560; text-decoration: none; }
+a:hover { text-decoration: underline; }
+hr { border: none; border-top: 1px solid #dee2e6; margin: 2rem 0; }
+strong { color: #16213e; }
+code {
+  font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, monospace;
+  font-size: 0.875em; background: #e8ecf0; color: #c7254e;
+  padding: 0.15em 0.4em; border-radius: 4px;
+}
+.code-block { position: relative; margin: 1.2rem 0; }
+.code-block pre {
+  background: #1e2030; border-radius: 8px; padding: 1.2rem 1.5rem;
+  overflow-x: auto; line-height: 1.6;
+  border-left: 3px solid transparent;
+}
+.code-block[data-lang="boring"] pre {
+  background: #1e2030;
+  border-left: 3px solid #89b4fa;
+}
+.code-block[data-lang="rust"] pre {
+  background: #d4d8e0;
+  border-left: 3px solid #b7410e;
+}
+.code-block pre code {
+  font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+  font-size: 0.875rem; background: none; color: #cdd6f4; padding: 0;
+  border-radius: 0;
+}
+.code-block[data-lang="rust"] pre code { color: #2d2d3a; }
+.lang-label {
+  position: absolute; top: 0; right: 0;
+  background: #313244; color: #7f849c; font-size: 0.7rem;
+  padding: 0.2rem 0.6rem; border-radius: 0 8px 0 6px;
+  font-family: "JetBrains Mono", monospace; text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.code-block[data-lang="boring"] .lang-label { background: #1e3a5f; color: #89b4fa; }
+.code-block[data-lang="rust"]   .lang-label { background: #e8e0f0; color: #7c3aed; }
+/* Rust light-theme syntax overrides */
+.code-block[data-lang="rust"] .kw { color: #7c3aed; }
+.code-block[data-lang="rust"] .kt { color: #0e7490; }
+.code-block[data-lang="rust"] .fn { color: #1d4ed8; }
+.code-block[data-lang="rust"] .fm { color: #c2410c; }
+.code-block[data-lang="rust"] .s  { color: #16a34a; }
+.code-block[data-lang="rust"] .si { color: #92400e; }
+.code-block[data-lang="rust"] .nb { color: #c2410c; }
+.code-block[data-lang="rust"] .co { color: #9ca3af; }
+.code-block[data-lang="rust"] .at { color: #dc2626; }
+.code-block[data-lang="rust"] .lf { color: #9d174d; }
+/* Syntax colors (Catppuccin-inspired) */
+.kw { color: #cba6f7; font-weight: 600; }  /* keywords */
+.kt { color: #89dceb; }                     /* types */
+.fn { color: #89b4fa; }                     /* function names */
+.fm { color: #fab387; }                     /* macros */
+.s  { color: #a6e3a1; }                     /* strings */
+.si { color: #f9e2af; font-weight: 600; }   /* string interpolation */
+.nb { color: #fab387; }                     /* numbers */
+.co { color: #6c7086; font-style: italic; } /* comments */
+.at { color: #f38ba8; }                     /* attributes */
+.lf { color: #f2cdcd; }                     /* lifetime/qualifier */
+/* Tables */
+table { border-collapse: collapse; width: 100%; margin: 1.2rem 0; font-size: 0.9rem; }
+th { background: #0f3460; color: #fff; padding: 0.6rem 1rem; text-align: left; }
+td { padding: 0.5rem 1rem; border-bottom: 1px solid #dee2e6; }
+tr:nth-child(even) td { background: #f1f3f5; }
+tr:hover td { background: #e8f4fd; }
+/* Blockquote (preview banner) */
+blockquote {
+  background: #fff3cd; border-left: 4px solid #e94560;
+  padding: 1rem 1.5rem; border-radius: 0 8px 8px 0;
+  margin: 1.5rem 0; color: #664d03; font-size: 0.95rem;
+}
+ul, ol { padding-left: 1.5rem; margin-bottom: 1rem; }
+li { margin-bottom: 0.3rem; }
+@media (max-width: 900px) {
+  .sidebar { display: none; }
+  .main { margin-left: 0; padding: 1.5rem; }
+}
+</style>
+</head>
+<body>
+<aside class="sidebar">
+  <div class="sidebar-header">
+    <h2>Boring Language</h2>
+    <p>Beta</p>
+  </div>
+  <nav id="toc"></nav>
+</aside>
+<main class="main" id="content">
+<h1 id="vulkan-backend---target-vulkan">Vulkan Backend (<code>--target vulkan</code>)</h1>
+<p>The Vulkan backend compiles Boring <code>kernel</code> programs directly to <strong>GLSL 4.50 compute shaders</strong> (<code>shaders/main.comp</code>), compiles them to <strong>SPIR-V</strong> at Cargo build time via <code>shaderc</code>, and drives the GPU through a lightweight <strong><code>ash</code> (Vulkan 1.2+)</strong> host runtime (<code>src/main.rs</code>).</p>
+<p>Unlike <code>--target wgpu</code>, <code>--target vulkan</code> bypasses WGSL/Naga completely so <code>.warp.*</code> subgroup operations (<code>subgroupShuffle*</code>, <code>subgroupBarrier()</code>) and <code>float16_t</code> storage/arithmetic are emitted natively without Naga&#x27;s <code>enable subgroups;</code> restrictions.</p>
+<hr>
+<h2 id="generated-project-layout">Generated Project Layout</h2>
+<div class="code-block" data-lang="sh"><span class="lang-label">sh</span><pre><code>boring build --target vulkan main.br</code></pre></div>
+<p>Produces <code>&lt;stem&gt;_vulkan/</code>:</p>
+<ul><li><code>src/main.rs</code> — Rust host binary + embedded <code>__BoringVkCtx</code> / <code>__BoringVkBuf</code> runtime (<code>ash = &quot;0.38&quot;</code>).</li><li><code>shaders/main.comp</code> — GLSL 4.50 compute shaders, one <code>#ifdef KERNEL_&lt;Name&gt;</code> section per monomorphised kernel.</li><li><code>build.rs</code> — Compiles each <code>#ifdef KERNEL_&lt;Name&gt;</code> into <code>$OUT_DIR/&lt;Name&gt;.spv</code> in parallel using <code>shaderc = &quot;0.10&quot;</code>.</li><li><code>Cargo.toml</code> — Generated manifest (<code>ash</code>, <code>bytemuck</code>, <code>half</code>, <code>shaderc</code> build-dependency, plus project <code>[dependencies]</code>).</li></ul>
+<hr>
+<h2 id="device-codegen-glsl-450--spir-v">Device Codegen (GLSL 4.50 → SPIR-V)</h2>
+<ul><li><strong>Subgroup / Warp ops (<code>.warp.*</code>)</strong>: emits <code>#extension GL_KHR_shader_subgroup_basic : enable</code> and <code>#extension GL_KHR_shader_subgroup_shuffle : enable</code>, mapping <code>.warp.size</code> → <code>gl_SubgroupSize</code>, <code>.warp.lane</code> → <code>gl_SubgroupInvocationID</code>, <code>.warp.sync()</code> → <code>subgroupBarrier()</code>, and <code>.warp.shuffle*</code> → <code>subgroupShuffle*</code>.</li><li><strong>Half precision (<code>float16</code>)</strong>: emits <code>#extension GL_EXT_shader_16bit_storage : enable</code> and <code>#extension GL_EXT_shader_explicit_arithmetic_types_float16 : enable</code> (<code>float16_t</code>).</li><li><strong>Storage &amp; Params</strong>:</li></ul>
+<p>  - Array fields (<code>&#x27;global</code>, <code>&#x27;unified</code>, <code>&#x27;actor&#x27;global</code>, <code>&#x27;actor&#x27;unified</code>, <code>&#x27;surface</code>) map to <code>layout(std430, set = 0, binding = N) [readonly] buffer</code>.   - Scalar / <code>Dimension</code> params use <code>layout(push_constant) uniform</code> when ≤ 128 bytes with no fixed arrays, or <code>layout(std430, ...)</code> storage buffer otherwise.   - <code>&#x27;actor</code> workgroup arrays map to <code>shared T name[N];</code>.   - Dynamic block sizes use specialization constants <code>layout(local_size_x_id = 0, local_size_y_id = 1, local_size_z_id = 2) in;</code>.</p>
+<ul><li><strong>Tensor config</strong>: sets <code>target_warp_width = 32</code> and enables portable tiled dynamic linear kernels (<code>portable_tiled_dynamic_quantized_linear</code>, <code>portable_tiled_dynamic_float_linear</code>).</li></ul>
+<hr>
+<h2 id="host-runtime-ash">Host Runtime (<code>ash</code>)</h2>
+<ul><li><strong>Subgroup size control</strong>: requests <code>VK_EXT_subgroup_size_control</code> and chains <code>VkPipelineShaderStageRequiredSubgroupSizeCreateInfo</code> (<code>required_subgroup_size = 32</code>) on compute pipelines when supported (e.g., forcing <code>wave32</code> on AMD RDNA2).</li><li><strong>Buffer &amp; staging pools</strong>: device-local buffers (<code>__BoringVkBuf</code>) are pooled in <code>__BORING_VK_BUF_POOL</code> (up to 512 MB), and host-visible coherent staging buffers are persistently mapped and reused for H2D/D2H transfers.</li><li><strong>Descriptor set caching &amp; batching</strong>: descriptor sets are cached in <code>__BORING_DESC_SET_CACHE</code> (and freed back to the pool on eviction), and dispatches are batched into a single <code>VkCommandBuffer</code> with <code>VkMemoryBarrier</code>s between dispatches when <code>set_gpu_batch_limit(limit)</code> &gt; 1.</li></ul>
+</main>
+<script>
+// Build TOC from headings
+const toc = document.getElementById('toc');
+document.querySelectorAll('h2,h3').forEach(h => {
+  const a = document.createElement('a');
+  a.href = '#' + h.id;
+  a.textContent = h.textContent;
+  a.className = h.tagName.toLowerCase();
+  toc.appendChild(a);
+});
+// Highlight active section on scroll
+const headings = [...document.querySelectorAll('h2,h3')];
+const links = [...toc.querySelectorAll('a')];
+window.addEventListener('scroll', () => {
+  let current = headings[0];
+  headings.forEach(h => { if (window.scrollY >= h.offsetTop - 80) current = h; });
+  links.forEach(a => a.style.color = a.getAttribute('href') === '#' + current?.id ? '#e94560' : '');
+});
+</script>
+</body>
+</html>

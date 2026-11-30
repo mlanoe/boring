@@ -599,6 +599,26 @@ pub(crate) fn normalize_type_name(name: &str, use_rc: bool) -> String {
     }
 }
 
+/// Parenthesise `s` when it ends in a top-level `as <type>` cast (`xs.len() as isize`).
+/// Rust parses `<` / `<<` after a cast's type as the start of generic arguments
+/// (`a as isize < b` is a hard error), so such an operand must be wrapped whenever it is the
+/// left operand of a `<` or `<<`.
+pub(crate) fn paren_trailing_cast(s: String) -> String {
+    if let Some(i) = s.rfind(" as ") {
+        let ty = &s[i + 4..];
+        if !ty.is_empty() && ty.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return format!("({s})");
+        }
+    }
+    s
+}
+
+/// `(l op r)` for a binary operator, parenthesising a trailing cast on the left of `<`/`<<`.
+pub(crate) fn fmt_binop(l: String, op: &BinOp, r: String) -> String {
+    let l = if matches!(op, BinOp::Lt | BinOp::Shl) { paren_trailing_cast(l) } else { l };
+    format!("({} {} {})", l, binop_str(op), r)
+}
+
 pub(crate) fn binop_str(op: &BinOp) -> &'static str {
     match op {
         BinOp::Add    => "+",

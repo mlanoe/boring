@@ -1,0 +1,57 @@
+# A name bound to a non-Copy payload in one arm (`BigFrac(n, _)`) must not turn a Copy
+# payload of the same name in another arm (`Frac(n, _)`) into a `&i64`: the `ref` plan of a
+# borrowed match is per arm, so comparisons, arithmetic and `as` casts on the Copy payloads
+# keep working on plain values.
+enum Kind:
+    Int(int64)
+    Big(string)
+    Frac(int64, int64)
+    BigFrac(string, string)
+    FloatV(float64)
+
+struct Num:
+    Kind kind
+
+    req bool is_zero():
+        match self.kind:
+            Int(v): v == (0 as int64)
+            Big(b): b.length == 0
+            Frac(n, _): n == (0 as int64)
+            BigFrac(n, _): n.length == 0
+            FloatV(f): f == 0.0
+
+    req bool is_negative():
+        match self.kind:
+            Int(v): v < (0 as int64)
+            Big(b): b.startsWith("-")
+            Frac(n, _): n < (0 as int64)
+            BigFrac(n, _): n.startsWith("-")
+            FloatV(f): f < 0.0
+
+    req float64 to_f64():
+        match self.kind:
+            Int(v): v as float64
+            Big(b): b.length as float64
+            Frac(n, d): (n as float64) / (d as float64)
+            BigFrac(n, d): (n.length as float64) / (d.length as float64)
+            FloatV(f): f
+
+    req int64 weight():
+        match self.kind:
+            Int(v): v * 2
+            Big(b): b.length as int64
+            Frac(n, d): n + d * 10
+            BigFrac(n, d): (n.length + d.length) as int64
+            FloatV(f): f as int64
+
+let nums = [
+    Num(kind = Kind.Int(0)),
+    Num(kind = Kind.Int(-3)),
+    Num(kind = Kind.Big("-12")),
+    Num(kind = Kind.Frac(0, 5)),
+    Num(kind = Kind.Frac(-1, 4)),
+    Num(kind = Kind.BigFrac("-9", "10")),
+    Num(kind = Kind.FloatV(2.5)),
+]
+for x in nums:
+    print "{x.is_zero()} {x.is_negative()} {x.to_f64():.2f} {x.weight()}"

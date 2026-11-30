@@ -245,9 +245,9 @@ for n in nums where n % 2 == 1:                                 # filter guard o
 
 `obj[k]` → `obj.get(k)`, `obj[k] = v` → `obj.set(k, v)`, `obj[k] += v` → both: define `req get(...)` / `def set(..., value)` on a struct or `data` type; several parameters → labelled indexing `g[x = 2, y = 3]`; no `set` → read-only. See [book.md](docs/book.md) ("Collection queries", "Subscript operator").
 
-## Native ECS (Bevy)
+## Native ECS (pure-Boring by default, Bevy optional)
 
-`data X:` is a pure value type (no `'actor`/`'shared` fields); `@component data X` / `@resource` (on a `data` type or a top-level `let`/`var`) map to Bevy `Component`/`Resource`; systems are plain `def`/`req` functions with a `where` archetype filter (`where Player and not Frozen`, `changed X`, `added X` — conjunctive only, no `or` and no value conditions yet); `query (A, B) where C` / `query single? (A) where C` / `query any where C` fetch entities; `@game` on a `data` generates the `App`, `build_app()` and `main()`. `data`/`component`/`resource`/`where` stay valid identifiers. Full reference: [docs/ecs.md](docs/ecs.md).
+`data X:` is a pure value type (no `'actor`/`'shared` fields); `@component data X` / `@resource` (on a `data` type or a top-level `let`/`var`) map to `Component`/`Resource` of the selected backend — `--ecs boring` (default, `stdlib/ecs.br`, also runs under `boring run`; `--window` opens a native 2D window) or `--ecs bevy` (`boring.toml`: `ecs = "boring"|"bevy"`); systems are plain `def`/`req` functions with a `where` archetype filter (`where Player and not Frozen`, `changed X`, `added X` — conjunctive only, no `or` and no value conditions yet); `query (A, B) where C` / `query single? (A) where C` / `query any where C` fetch entities; `@require(A, B)` on a component inserts its required components; `@after`/`@before`/`@state` order and gate systems; a top-level `let p = Entity(...)` spawns at Startup; `@game` on a `data` generates the `App`, `build_app()` and `main()`. `data`/`component`/`resource`/`where` stay valid identifiers. Full reference: [docs/ecs.md](docs/ecs.md).
 
 ## Trailing array-block sugar
 

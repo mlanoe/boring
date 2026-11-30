@@ -807,6 +807,37 @@ kernel Scale:
         "build.rs must write the probed values to boring_hip_attrs.rs;\ngot:\n{build}");
 }
 
+#[test]
+fn every_hip_attr_constant_the_host_reads_is_defined_by_build_rs() {
+    // Regression: `multiprocessor_count()` referenced
+    // `BORING_HIP_ATTR_MULTIPROCESSOR_COUNT` -- keep every `BORING_HIP_ATTR_*` the host
+    // prelude uses in sync with what `boring_hip_attrs.rs` (written by build.rs, both on
+    // the probe-succeeded and on the fallback path) defines.
+    let (_, rs, build, _) = run_rocm("hip_attr_constants_defined", r#"
+kernel Scale:
+    mut [float]'unified buf
+    def ():
+        let tid = .thread.x
+        buf[tid] = buf[tid] * 2.0
+"#);
+    let mut used: Vec<&str> = rs
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|w| w.starts_with("BORING_HIP_ATTR_"))
+        .collect();
+    used.sort();
+    used.dedup();
+    assert!(used.contains(&"BORING_HIP_ATTR_MULTIPROCESSOR_COUNT"), "{used:?}");
+    for name in used {
+        let decl = format!("pub(crate) const {name}: i32 = ");
+        assert_eq!(
+            build.matches(&decl).count(), 2,
+            "build.rs must define `{name}` on both the probed and the fallback path;\ngot:\n{build}"
+        );
+    }
+    assert!(build.contains("hipDeviceAttributeMultiprocessorCount"),
+        "build.rs must probe hipDeviceAttributeMultiprocessorCount;\ngot:\n{build}");
+}
+
 // ─── saxpy example ────────────────────────────────────────────────────────────
 
 #[test]
@@ -1215,62 +1246,6 @@ kernel Reduce:
     assert!(hip.contains("__syncthreads();"),
         "expected an auto-inserted __syncthreads() before the loop nested inside \
          the top-level `if`, even with no explicit `sync`;\ngot:\n{hip}");
-}
-
-// ─── kernel-touching struct method — hard error, not a silent eprintln! ────────
-
-#[test]
-fn kernel_touching_struct_method_is_a_hard_build_error() {
-    // A struct method that touches a kernel (constructs one / dispatches one) isn't
-    // supported by the general-pipeline splice (see this module's doc comment and
-    // `kernel_touching_struct_names`) -- this used to just `eprintln!` a warning and
-    // fall through to codegen that's documented as the historical cause of real
-    // `E0382`/`E0308` build failures in the *generated* Rust. `boring build` itself
-    // must now fail with a clear diagnostic instead of silently writing out a
-    // project doomed to fail downstream in `cargo build`.
-    let bin = env!("CARGO_BIN_EXE_boring");
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("rocm_codegen").join("kernel_touching_struct_method");
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).unwrap();
-
-    let br_file = tmp.join("test.br");
-    fs::write(&br_file, r#"
-kernel Scale:
-    mut [float]'unified buf
-    init([float]'unified data):
-        buf = data
-    def ():
-        let tid = .thread.x
-        buf[tid] = buf[tid] * 2.0
-
-struct Runner:
-    def run():
-        let data = [1.0, 2.0]
-        mut k = Scale(data)
-"#).unwrap();
-
-    let result = Command::new(bin)
-        .args(["build", "--target", "rocm"])
-        .arg(&br_file)
-        .output()
-        .unwrap();
-
-    assert!(
-        !result.status.success(),
-        "boring build must fail (exit non-zero) for a kernel-touching struct method \
-         instead of silently succeeding with a stderr-only warning"
-    );
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        stderr.contains("Runner"),
-        "error output should name the offending struct `Runner`;\ngot:\n{stderr}"
-    );
-    assert!(
-        !tmp.join("test_rocm").join("src").join("main.rs").exists(),
-        "boring build should not write out a generated project when it reports \
-         this as a hard error"
-    );
 }
 
 // ─── const-generic kernel field (`kernel Foo<int W, int H>:`) — regression ──

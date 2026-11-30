@@ -176,7 +176,9 @@ kernel Scale:
         values[.thread.x] *= 2.0
 "#);
     assert!(!wgsl.contains("enable f16;"), "{wgsl}");
-    assert!(!host.contains("Features::SHADER_F16"), "{host}");
+    // The device must not *request* the feature. (Merely *querying* it -- the runtime backend
+    // capability report `hasF16: adapter.features().contains(SHADER_F16)` -- is fine.)
+    assert!(!host.contains("__boring_required_features |= wgpu::Features::SHADER_F16"), "{host}");
 }
 
 #[test]
@@ -2216,7 +2218,7 @@ kernel:
     k(block = (4, 4))
 "#;
     let (_wgsl, rs) = wgpu_codegen("labeled_field_host_buffer", src);
-    assert!(rs.contains("a_buf: std::sync::Arc<wgpu::Buffer>,"),
+    assert!(rs.contains("a_buf: std::sync::Arc<__BoringWgpuBuf>,"),
         "a `[T, width=.., height=..]'global` field must still get a host struct buffer field;\ngot:\n{rs}");
     assert!(rs.contains("k.copy_a_to_device(&data.iter().map(|&x| x as f32).collect::<Vec<f32>>());"),
         "the constructor argument must be uploaded via copy_a_to_device, not cast straight to a scalar;\ngot:\n{rs}");
@@ -4909,7 +4911,8 @@ kernel F:
     assert!(wgsl.contains("var<storage, read> f_a: array<u32>;"), "{wgsl}");
     assert!(wgsl.contains("var<storage, read_write> f_out: array<atomic<u32>>;"), "{wgsl}");
     // Signed packed read sign-extends; the product divides by 2^8 (never a shift) and re-narrows.
-    assert!(wgsl.contains("extractBits(bitcast<i32>(f_a[u32(i) / 2u])"), "{wgsl}");
+    // (two 16-bit lanes per u32 word: `i / 2` is emitted as `i >> 1`, the lane picked by `(i & 1) << 4`)
+    assert!(wgsl.contains("extractBits(bitcast<i32>(f_a[u32(i) >> 1u]), ((u32(i) & 1u) << 4u), 16u)"), "{wgsl}");
     assert!(wgsl.contains("/ 256)"), "{wgsl}");
     assert!(wgsl.contains("extractBits("), "{wgsl}");
     assert!(!wgsl.contains(">> 8u"), "{wgsl}");

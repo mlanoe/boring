@@ -116,7 +116,7 @@ fn cargo_check(project: &std::path::Path, target: &str) {
         // neither is needed to type-check the host code.
         fs::write(project.join("build.rs"), r#"fn main() {
     let out = std::env::var("OUT_DIR").unwrap();
-    std::fs::write(format!("{out}/boring_hip_attrs.rs"), "const BORING_HIP_ATTR_WARP_SIZE: c_int = -1;\nconst BORING_HIP_ATTR_MAX_THREADS_PER_BLOCK: c_int = -1;\nconst BORING_HIP_ATTR_SHARED_MEM_PER_BLOCK: c_int = -1;\n").unwrap();
+    std::fs::write(format!("{out}/boring_hip_attrs.rs"), "const BORING_HIP_ATTR_WARP_SIZE: c_int = -1;\nconst BORING_HIP_ATTR_MAX_THREADS_PER_BLOCK: c_int = -1;\nconst BORING_HIP_ATTR_SHARED_MEM_PER_BLOCK: c_int = -1;\nconst BORING_HIP_ATTR_MULTIPROCESSOR_COUNT: c_int = -1;\n").unwrap();
     std::fs::write(format!("{out}/k.co"), "").unwrap();
     println!("cargo:rustc-env=BORING_HIP_CO_PATH={out}/k.co");
 }

@@ -1260,6 +1260,7 @@ interp_test!(static_di);
 interp_test!(string_collection_literals);
 interp_test!(task_local_to_task_param);
 interp_test!(trait_shared_array_inferred_push);
+interp_test!(cast_lt_comparison);
 interp_test!(try_prefix_in_cond_clause_noparen);
 interp_test!(typed_catch_match_error);
 interp_test!(untyped_top_level_int_const);

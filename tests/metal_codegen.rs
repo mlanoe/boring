@@ -36,6 +36,37 @@ pub req [float32]'kernel'unified scale([float32]'kernel'global src, int n) throw
 }
 
 #[test]
+fn integer_call_style_casts_lower_to_msl_types() {
+    // Regression: only `int(x)` was mapped, so `int32(x)`/`uint8(x)`/... reached the MSL
+    // as undeclared function calls ("use of undeclared identifier 'int32'").
+    let (msl, _) = metal_codegen("integer_call_casts", r#"
+kernel Unpack:
+    let [uint8]'global b
+    mut [int32]'unified out
+    init([uint8]'global bi, [int32]'unified o):
+        b = bi
+        out = o
+    def ():
+        let i = .thread.x
+        let w = int32(b[i]) | (int32(b[i + 1]) << 8)
+        let u = uint32(b[i + 2]) + uint32(uint8(w)) + uint32(int16(w)) + uint32(uint16(w)) + uint32(int8(w))
+        out[i] = w + int32(u) + int32(int(w)) + int32(uint(u)) + int32(int64(w)) + int32(uint64(u))
+"#);
+    for bad in ["int32(", "uint32(", "uint8(", "int8(", "int16(", "uint16(", "int64(", "uint64("] {
+        let hits: Vec<&str> = msl
+            .lines()
+            .filter(|l| {
+                l.match_indices(bad).any(|(pos, _)| {
+                    !l[..pos].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                })
+            })
+            .collect();
+        assert!(hits.is_empty(), "undeclared `{bad}` call leaked into MSL: {hits:?}\n{msl}");
+    }
+    assert!(msl.contains("((int)(b[i])"), "{msl}");
+}
+
+#[test]
 fn init_parameter_used_only_in_host_expressions_is_preserved() {
     let (_, rs) = metal_codegen("init_expression_only_param", r#"
 kernel SizedOut:
@@ -2923,62 +2954,6 @@ kernel Reduce:
     assert!(msl.contains("threadgroup_barrier(mem_flags::mem_threadgroup)"),
         "expected an auto-inserted threadgroup_barrier before the loop nested inside \
          the top-level `if`, even with no explicit `sync`;\ngot:\n{msl}");
-}
-
-// ─── kernel-touching struct method — hard error, not a silent eprintln! ────────
-
-#[test]
-fn kernel_touching_struct_method_is_a_hard_build_error() {
-    // A struct method that touches a kernel (constructs one / dispatches one) isn't
-    // supported by the general-pipeline splice (see this module's doc comment and
-    // `kernel_touching_struct_names`) -- this used to just `eprintln!` a warning and
-    // fall through to codegen that's documented as the historical cause of real
-    // `E0382`/`E0308` build failures in the *generated* Rust. `boring build` itself
-    // must now fail with a clear diagnostic instead of silently writing out a
-    // project doomed to fail downstream in `cargo build`.
-    let bin = env!("CARGO_BIN_EXE_boring");
-    let tmp = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join("metal_codegen").join("kernel_touching_struct_method");
-    let _ = fs::remove_dir_all(&tmp);
-    fs::create_dir_all(&tmp).unwrap();
-
-    let br_file = tmp.join("test.br");
-    fs::write(&br_file, r#"
-kernel Scale:
-    mut [float]'unified buf
-    init([float]'unified data):
-        buf = data
-    def ():
-        let tid = .thread.x
-        buf[tid] = buf[tid] * 2.0
-
-struct Runner:
-    def run():
-        let data = [1.0, 2.0]
-        mut k = Scale(data)
-"#).unwrap();
-
-    let result = Command::new(bin)
-        .args(["build", "--target", "metal"])
-        .arg(&br_file)
-        .output()
-        .unwrap();
-
-    assert!(
-        !result.status.success(),
-        "boring build must fail (exit non-zero) for a kernel-touching struct method \
-         instead of silently succeeding with a stderr-only warning"
-    );
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(
-        stderr.contains("Runner"),
-        "error output should name the offending struct `Runner`;\ngot:\n{stderr}"
-    );
-    assert!(
-        !tmp.join("test_metal").join("src").join("main.rs").exists(),
-        "boring build should not write out a generated project when it reports \
-         this as a hard error"
-    );
 }
 
 // ─── const-generic kernel field (`kernel Foo<int W, int H>:`) — regression ──

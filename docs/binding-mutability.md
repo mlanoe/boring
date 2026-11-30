@@ -112,24 +112,24 @@ The two levels are therefore:
 
 `mut` is allowed in function parameter declarations. `let` is implicit in parameter declarations — a parameter with no keyword is `let`.
 
-Conceptually, the hierarchy `var` ≥ `mut` ≥ `let` is intended to apply: a caller should be able to pass down the hierarchy but never up (e.g. a `let`-bound caller value passed into a `var` parameter would let the callee rebind something the caller declared non-rebindable). For `'shared`, `mut` on a parameter is likewise meant to be rejected, mirroring the binding-level rule above.
+The hierarchy `var` ≥ `mut` ≥ `let` applies: a caller should be able to pass down the hierarchy but never up (e.g. a `let`-bound caller value passed into a `var` parameter would let the callee rebind something the caller declared non-rebindable). For `'shared`, `mut` on a parameter is likewise meant to be rejected, mirroring the binding-level rule above.
 
-**This hierarchy is not currently enforced by the compiler.** There is no cross-check today between a caller's binding kind (`let`/`mut`/`var`) and the callee's parameter binding kind — neither the checker nor the transpiler/interpreter validate this. Treat the tables below as the intended convention/design target, not a guarantee backed by a compile error at present:
+**The hierarchy is enforced by the semantic checker** (`boring run` and `boring build` alike): passing a `let` binding into a `mut`/`var` parameter, or a `mut` binding into a `var` parameter, is an error. Best-effort — only a bare variable argument whose binding is statically known is checked. Names bound by the language itself (`for`/comprehension/`query` iteration variables, `match`/`if let`/`guard let` pattern bindings) cannot be written `mut`/`var` and are exempt. The tables below show the resulting rule ("error" = rejected by the checker):
 
 | Caller | Param `let` | Param `mut` | Param `var` |
 |---|---|---|---|
-| `let` | yes | not enforced | not enforced |
-| `var` | yes | not enforced | yes |
+| `let` | yes | error | error |
+| `var` | yes | error | yes |
 
 **`'actor`, `'guard`, `'inline`, `'owned`** (full three levels):
 
 | Caller | Param `let` | Param `mut` | Param `var` |
 |---|---|---|---|
-| `let` | yes | not enforced | not enforced |
-| `mut` | yes | yes | not enforced |
+| `let` | yes | error | error |
+| `mut` | yes | yes | error |
 | `var` | yes | yes | yes |
 
-`let` → `var` is intended to be forbidden across all qualifiers: allowing it would let the callee rebind the caller's variable when combined with reference passing (`&`), violating the `let` non-rebindable contract. As above, this is not currently checked by the compiler.
+`let` → `var` is forbidden across all qualifiers: allowing it would let the callee rebind the caller's variable when combined with reference passing (`&`), violating the `let` non-rebindable contract. It is rejected by the checker (see above).
 
 ## Pass by reference
 

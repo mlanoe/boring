@@ -151,7 +151,7 @@ pub fn __boring_unified_{name}(id: u64, args: &mut [crate::unified::Arg<'_>], up
         "pub fn __boring_unified_export_{name}(id: u64, index: usize) -> Result<Box<dyn std::any::Any + Send>, Box<dyn std::error::Error + Send + Sync>> {{
     let store = __BORING_STORE_{name}.lock().unwrap();
     let Some(k) = store.as_ref().and_then(|instances| instances.get(&id)) else {{ return Err(\"no resident instance\".into()) }};
-    let (tag, source, len): (&'static str, &std::sync::Arc<wgpu::Buffer>, usize) = match index {{
+    let (tag, source, len): (&'static str, &std::sync::Arc<__BoringWgpuBuf>, usize) = match index {{
 "
     ));
     for (i, f) in fields.iter().enumerate() {
@@ -171,7 +171,7 @@ pub fn __boring_unified_{name}(id: u64, args: &mut [crate::unified::Arg<'_>], up
     );
     s.push_str(&format!(
         "pub fn __boring_unified_import_{name}(id: u64, index: usize, handle: Box<dyn std::any::Any + Send>) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {{
-    let (tag, buffer, len) = *handle.downcast::<(&'static str, std::sync::Arc<wgpu::Buffer>, usize)>().map_err(|_| crate::unified::Unsupported(\"foreign buffer handle\".into()))?;
+    let (tag, buffer, len) = *handle.downcast::<(&'static str, std::sync::Arc<__BoringWgpuBuf>, usize)>().map_err(|_| crate::unified::Unsupported(\"foreign buffer handle\".into()))?;
     let mut store = __BORING_STORE_{name}.lock().unwrap();
     let Some(k) = store.as_mut().and_then(|instances| instances.get_mut(&id)) else {{ return Err(\"no resident instance\".into()) }};
     match index {{

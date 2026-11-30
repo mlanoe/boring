@@ -110,7 +110,12 @@ fn assert_method_shapes(rs: &str) {
         }
     }
     assert!(rs.contains("size__string(g") && rs.contains("size__arr_string(&pieces"), "{rs}");
-    assert!(rs.contains("size__string(piece") && rs.contains("size__string(gr") && rs.contains("size__string(Arc::<str>::from(ch"), "{rs}");
+    // `ch` (from `text.chars()`) is lowered to an `Arc<str>` loop variable, so it is passed as `ch.clone()`;
+    // an older lowering kept a Rust `char` and rebuilt it as `Arc::<str>::from(ch.to_string())`. Either
+    // shape selects `size__string`, which is the property under test (the `size__int(ch` ban above
+    // catches the actual bug), so accept both rather than pin one clone/conversion spelling.
+    assert!(rs.contains("size__string(piece") && rs.contains("size__string(gr"), "{rs}");
+    assert!(rs.contains("size__string(ch") || rs.contains("size__string(Arc::<str>::from(ch"), "{rs}");
 }
 
 fn build(name: &str, program: &str, target: Option<&str>) -> (PathBuf, String) {

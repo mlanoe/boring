@@ -66,15 +66,13 @@ fn collect_struct_info(
 ) {
     for item in items {
         match item {
-            Item::Struct(s) => {
-                if !s.is_resource && !s.is_game && !s.is_view {
-                    candidates.insert(s.name.clone());
-                    if s.is_component {
-                        seeded.insert(s.name.clone());
-                    }
-                    if let Some(attr) = s.attrs.iter().find(|a| a.name == "require") {
-                        require_edges.insert(s.name.clone(), attr.args.clone());
-                    }
+            Item::Struct(s) if !s.is_resource && !s.is_game && !s.is_view => {
+                candidates.insert(s.name.clone());
+                if s.is_component {
+                    seeded.insert(s.name.clone());
+                }
+                if let Some(attr) = s.attrs.iter().find(|a| a.name == "require") {
+                    require_edges.insert(s.name.clone(), attr.args.clone());
                 }
             }
             Item::Mod(m) => collect_struct_info(&m.items, candidates, require_edges, seeded),
@@ -205,7 +203,9 @@ fn scan_expr_and_stmts(
 ) {
     let var_types_cell = RefCell::new(var_types);
     let mut on_expr = |e: &mut Expr| match &e.kind {
-        ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Var(n) if n == "Entity") => {
+        ExprKind::Call(callee, args) | ExprKind::TrailingArrayBlock { callee, args, .. }
+            if matches!(&callee.kind, ExprKind::Var(n) if n == "Entity") =>
+        {
             let vt = var_types_cell.borrow();
             for arg in args {
                 if arg.label.as_deref() == Some("children") {
@@ -239,7 +239,9 @@ fn scan_expr(
     expr: &mut Expr,
 ) {
     let mut on_expr = |e: &mut Expr| match &e.kind {
-        ExprKind::Call(callee, args) if matches!(&callee.kind, ExprKind::Var(n) if n == "Entity") => {
+        ExprKind::Call(callee, args) | ExprKind::TrailingArrayBlock { callee, args, .. }
+            if matches!(&callee.kind, ExprKind::Var(n) if n == "Entity") =>
+        {
             for arg in args {
                 if arg.label.as_deref() == Some("children") {
                     continue;
@@ -300,10 +302,8 @@ fn collect_from_items(
 fn apply_inferred(items: &mut [Item], inferred: &HashSet<String>) {
     for item in items {
         match item {
-            Item::Struct(s) => {
-                if !s.is_resource && !s.is_game && !s.is_view && inferred.contains(&s.name) {
-                    s.is_component = true;
-                }
+            Item::Struct(s) if !s.is_resource && !s.is_game && !s.is_view && inferred.contains(&s.name) => {
+                s.is_component = true;
             }
             Item::Mod(m) => apply_inferred(&mut m.items, inferred),
             _ => {}

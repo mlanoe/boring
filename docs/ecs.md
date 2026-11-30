@@ -365,8 +365,8 @@ Boring supports two interchangeable ECS backends:
 
 | Backend | Target | When to use |
 |---|---|---|
-| `bevy` (default in `boring build`) | `bevy_ecs` / `bevy` crate | Full Bevy runtime (3D, audio, Bevy plugins, GPU rendering) |
-| `boring` (default in `boring run`) | Pure-Boring `boring.ecs` (`stdlib/ecs.br`) | Interpreter execution (`boring run`), headless simulation/testing, or standalone 2D software-rendered builds (`--window`) without Bevy |
+| `bevy` | `bevy_ecs` / `bevy` crate | Full Bevy runtime (3D, audio, Bevy plugins, GPU rendering) |
+| `boring` (default for `boring run` and `boring build`) | Pure-Boring `boring.ecs` (`stdlib/ecs.br`) | Interpreter execution (`boring run`), headless simulation/testing, or standalone 2D software-rendered builds (`--window`) without Bevy |
 
 ### 12.1 Selecting a Backend
 
@@ -377,7 +377,7 @@ You can choose the backend per-project in `boring.toml` or per-command via `--ec
 name = "my_game"
 version = "0.1.0"
 main = "main.br"
-ecs = "boring" # or "bevy" (default)
+ecs = "boring" # default; or "bevy"
 ```
 
 ```bash

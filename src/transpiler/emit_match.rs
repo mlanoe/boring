@@ -1719,6 +1719,21 @@ impl Transpiler {
             Self::collect_pattern_bindings(p, &mut bound);
         }
         let mut newly_ref_bound: Vec<String> = Vec::new();
+        // `ref_match_plan` collects the `ref` bindings of *all* arms by name, so a name bound
+        // to a non-`Copy` payload in one arm (`BigFrac(n, _)`) would also turn a `Copy` payload
+        // of the same name in another arm (`Frac(n, _)`) into a `&i64`. Narrow the plan to
+        // what this arm's own patterns bind by reference.
+        let arm_refs: Option<std::collections::HashSet<String>> = ref_plan.map(|refs| {
+            let mut tys: Vec<(String, Type)> = Vec::new();
+            for p in &arm.patterns {
+                Self::collect_pattern_var_types(p, &self.enum_variant_field_types, self.match_subject_enum.as_deref(), &mut tys);
+            }
+            refs.iter()
+                .filter(|n| tys.iter().find(|(b, _)| b == *n).is_none_or(|(_, t)| !Self::is_copy_type(t.without_mut())))
+                .cloned()
+                .collect()
+        });
+        let ref_plan = arm_refs.as_ref();
         if let Some(refs) = ref_plan {
             for b in bound.iter().filter(|b| refs.contains(*b)) {
                 if self.ref_bound_vars.insert(b.clone()) {

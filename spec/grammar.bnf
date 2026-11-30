@@ -19,7 +19,10 @@ item            ::= attr* "pub"? use_decl
                   | kernel_decl      # GPU kernel struct (--target cuda / --target metal)
                   | mod_decl
                   | alias_decl       # top-level type alias: `use Name as Type`
-                  | attr* let_stmt   # attrs: `@resource var int score = 0` (ECS global resource)
+                  | attr* let_stmt   # attrs: `@resource var int score = 0` (ECS global resource);
+                                     # `@schedule(Startup) let p = Entity(Pos(...))` (ECS startup entity,
+                                     # the attribute is optional: a bare `let p = Entity(...)` also spawns
+                                     # at Startup); `let h = Asset.add(...)` (asset handle) — docs/ecs.md
                   | stmt             # scripting mode: bare statements at top level
 
 # Top-level type alias (distinct from `use mod.path.Item` which is an import).
@@ -49,6 +52,10 @@ alias_decl      ::= "use" IDENT ("as" | "<" IDENT ("," IDENT)* ">" "as") type NE
 #   struct Config:
 
 attr            ::= "@" IDENT ("(" attr_arg ("," attr_arg)* ")")? NEWLINE?
+# ECS attributes (docs/ecs.md): `@component`, `@resource`, `@game`, `@require(A, B)` (on a component:
+# also insert the listed components), `@schedule(Startup|Update|FixedUpdate|PostUpdate)`, `@after(sys)` /
+# `@before(sys)` (system ordering), `@state(S)` (run-condition gating). `@require` on a non-component is
+# a checker error. `@derive`/`@serde` etc. keep their ordinary meaning.
 attr_arg        ::= IDENT ("=" (IDENT | STRING | INT | "." IDENT))?
                   | "." IDENT                       # placement class: @prefer(.gpu), @only(.cpu)
                   | STRING

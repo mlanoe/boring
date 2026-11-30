@@ -228,6 +228,10 @@ li { margin-bottom: 0.3rem; }
 <span class="kw">def</span> <span class="fn">setup_world</span>():
     commands.<span class="fn">spawn</span>((<span class="fn">Position</span>(x = <span class="nb">0.0</span>, y = <span class="nb">0.0</span>), <span class="fn">Velocity</span>(dx = <span class="nb">10.0</span>, dy = <span class="nb">5.0</span>)))
 
+<span class="co"># Or declaratively as a top-level Startup entity (binds `player` as an `Entity` handle)</span>
+<span class="at">@schedule</span>(Startup)
+<span class="kw">let</span> player = <span class="fn">Entity</span>(<span class="fn">Position</span>(x = <span class="nb">0.0</span>, y = <span class="nb">0.0</span>), <span class="fn">Velocity</span>(dx = <span class="nb">10.0</span>, dy = <span class="nb">5.0</span>))
+
 <span class="co"># Entity lifecycle system</span>
 <span class="kw">def</span> <span class="fn">death_check</span>(Health h) <span class="kw">where</span> h.current &lt;= <span class="nb">0</span>:
     <span class="fn">despawn</span>()</code></pre></div>
@@ -316,14 +320,14 @@ li { margin-bottom: 0.3rem; }
 <hr>
 <h2 id="12-ecs-backends-bevy-vs-boring-pure-boring-ecs--interpreter-support">12. ECS Backends: <code>bevy</code> vs <code>boring</code> (Pure-Boring ECS &amp; Interpreter Support)</h2>
 <p>Boring supports two interchangeable ECS backends:</p>
-<table><thead><tr><th>Backend</th><th>Target</th><th>When to use</th></tr></thead><tbody><tr><td><code>bevy</code> (default in <code>boring build</code>)</td><td><code>bevy_ecs</code> / <code>bevy</code> crate</td><td>Full Bevy runtime (3D, audio, Bevy plugins, GPU rendering)</td></tr><tr><td><code>boring</code> (default in <code>boring run</code>)</td><td>Pure-Boring <code>boring.ecs</code> (<code>stdlib/ecs.br</code>)</td><td>Interpreter execution (<code>boring run</code>), headless simulation/testing, or standalone 2D software-rendered builds (<code>--window</code>) without Bevy</td></tr></tbody></table>
+<table><thead><tr><th>Backend</th><th>Target</th><th>When to use</th></tr></thead><tbody><tr><td><code>bevy</code></td><td><code>bevy_ecs</code> / <code>bevy</code> crate</td><td>Full Bevy runtime (3D, audio, Bevy plugins, GPU rendering)</td></tr><tr><td><code>boring</code> (default for <code>boring run</code> and <code>boring build</code>)</td><td>Pure-Boring <code>boring.ecs</code> (<code>stdlib/ecs.br</code>)</td><td>Interpreter execution (<code>boring run</code>), headless simulation/testing, or standalone 2D software-rendered builds (<code>--window</code>) without Bevy</td></tr></tbody></table>
 <h3 id="121-selecting-a-backend">12.1 Selecting a Backend</h3>
 <p>You can choose the backend per-project in <code>boring.toml</code> or per-command via <code>--ecs</code>:</p>
 <div class="code-block" data-lang="toml"><span class="lang-label">toml</span><pre><code>[project]
 name = &quot;my_game&quot;
 version = &quot;0.1.0&quot;
 main = &quot;main.br&quot;
-ecs = &quot;boring&quot; # or &quot;bevy&quot; (default)</code></pre></div>
+ecs = &quot;boring&quot; # default; or &quot;bevy&quot;</code></pre></div>
 <div class="code-block" data-lang="bash"><span class="lang-label">bash</span><pre><code><span class="co"># Run in the interpreter using the pure-Boring ECS</span>
 boring run --ecs boring main.br
 

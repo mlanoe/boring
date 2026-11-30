@@ -263,9 +263,9 @@ fn dynamic_tensor_linear_decodes_q8_0_weights_on_all_gpu_targets() {
     assert!(host.contains("Some((((1 + 1) / 2) as u32, 1, 1))"), "Metal Q8_0 split-K decode dispatch must cover 2 rows per threadgroup: {host}");
     assert!(!host.contains("input_c"), "dynamic linear must allocate its overwritten destination directly on the GPU");
     let rocm_host = fs::read_to_string(root.join("tensor_dynamic_q8_0_rocm/src/main.rs")).unwrap();
-    assert!(rocm_host.contains("_blocks = if (1 == 1) { ((1 + 3) / 4)"), "ROCm Q8_0 dispatch must use its four 64-lane warps per block");
+    assert!(rocm_host.contains("_blocks = if (1 == 1) { ((1 + 15) / 16)"), "ROCm Q8_0 dispatch must cover 16 rows per block: its four 64-lane warps decode four rows each");
     let rocm_shader = fs::read_to_string(root.join("tensor_dynamic_q8_0_rocm/kernels/main.hip")).unwrap();
-    assert!(rocm_shader.contains("const auto scaleLane = ((lane / 32) * 32)"), "ROCm wave64 must select lane 0 or 32 for each Q8_0 packed block");
+    assert!(rocm_shader.contains("const auto scaleLane = ((lane >> 5) << 5)"), "ROCm wave64 must select lane 0 or 32 for each Q8_0 packed block");
     assert!(rocm_shader.contains("(inner < k)"), "ROCm wave64 must guard the optional second 32-lane half-wave");
     let wgpu_host = fs::read_to_string(root.join("tensor_dynamic_q8_0_wgpu/src/main.rs")).unwrap();
     assert!(wgpu_host.contains("__boring_tensor_host_0.resize_c(((1 * 1)) as usize)"), "WGPU must resize an uninitialized tensor destination without uploading it: {wgpu_host}");
@@ -368,11 +368,15 @@ fn dynamic_tensor_linear_decodes_q4_0_weights_on_all_gpu_targets() {
     let shader = fs::read_to_string(metal_root.join("kernels/main.metal")).unwrap();
     assert!(shader.contains("simd_shuffle(scale, scaleLane)"), "Q4_0 decode must broadcast its packed-block scale");
     assert!(shader.contains("const auto blockByte = ((flat / 32) * 18)"), "Q4_0 warp decode must use its 18-byte packed-block stride");
-    assert_eq!(shader.matches("(cell < n)").count(), 1, "the uniform Q4_0 output bound must guard the whole warp schedule");
+    // The m == 1 decode is emitted twice -- a 32-lane SIMD-group fast path and a generic fallback --
+    // and each schedule derives its single output `cell` and bounds it once.
+    let cells = shader.matches("const auto cell = ((blockIndex * warpsPerBlock) + warpInBlock);").count();
+    assert_eq!(cells, 2, "Q4_0: expected the SIMD-group fast path and the generic fallback schedule");
+    assert_eq!(shader.matches("(cell < n)").count(), cells, "the uniform Q4_0 output bound must guard every warp schedule");
     let host = fs::read_to_string(metal_root.join("src/main.rs")).unwrap();
     assert!(host.contains("_blocks = if (1 == 1) { ((1 + 7) / 8)"), "Metal Q4_0 dispatch must schedule one warp per output");
     let rocm_shader = fs::read_to_string(root.join("tensor_dynamic_q4_0_rocm/kernels/main.hip")).unwrap();
-    assert!(rocm_shader.contains("const auto scaleLane = ((lane / 32) * 32)"), "ROCm Q4_0 wave64 must select a source lane for each packed block");
+    assert!(rocm_shader.contains("const auto scaleLane = ((lane >> 5) << 5)"), "ROCm Q4_0 wave64 must select a source lane for each packed block");
 }
 
 #[test]
@@ -398,11 +402,16 @@ fn dynamic_tensor_linear_decodes_q5_0_weights_on_all_gpu_targets() {
     let shader = fs::read_to_string(metal_root.join("kernels/main.metal")).unwrap();
     assert!(shader.contains("simd_shuffle(scale, scaleLane)"), "Q5_0 decode must broadcast its packed-block scale");
     assert!(shader.contains("simd_shuffle((int32_t)(qh), scaleLane)"), "Q5_0 decode must broadcast its high-bit word");
-    assert_eq!(shader.matches("(cell < n)").count(), 1, "the uniform Q5_0 output bound must guard the whole warp schedule");
+    // The SIMD-group fast path decodes two rows per warp (col0/col1), each bounded; the generic
+    // fallback keeps one uniform per-warp `cell` bound.
+    assert!(shader.contains("if ((col0 < n))") && shader.matches("if ((col1 < n))").count() >= 2, "both rows of the Q5_0 fast path must be bounded by n");
+    assert!(shader.contains("c[col1] = (sum1 + bias[col1]);"), "the second-row Q5_0 store must be guarded by col1 < n");
+    assert_eq!(shader.matches("(cell < n)").count(), 1, "the uniform Q5_0 output bound must guard the generic warp schedule");
     let host = fs::read_to_string(metal_root.join("src/main.rs")).unwrap();
-    assert!(host.contains("_blocks = if (1 == 1) { ((1 + 7) / 8)"), "Metal Q5_0 dispatch must schedule one warp per output");
+    // 16-row grid (94570a3): 8 warps x 2 rows per threadgroup.
+    assert!(host.contains("_blocks = if (1 == 1) { ((1 + 15) / 16)"), "Metal Q5_0 dispatch must schedule 16 rows per threadgroup");
     let rocm_shader = fs::read_to_string(root.join("tensor_dynamic_q5_0_rocm/kernels/main.hip")).unwrap();
-    assert!(rocm_shader.contains("const auto scaleLane = ((lane / 32) * 32)"), "ROCm Q5_0 wave64 must select a source lane for each packed block");
+    assert!(rocm_shader.contains("const auto scaleLane = ((lane >> 5) << 5)"), "ROCm Q5_0 wave64 must select a source lane for each packed block");
     assert!(rocm_shader.contains("__shfl(qh, scaleLane)"), "ROCm Q5_0 must broadcast both high-bit words in a wave64");
 }
 
@@ -1136,11 +1145,15 @@ fn dynamic_tensor_linear_decodes_iq4_nl_weights_on_all_gpu_targets() {
     let shader = fs::read_to_string(metal_root.join("kernels/main.metal")).unwrap();
     assert!(shader.contains("simd_shuffle(scale, scaleLane)"), "IQ4_NL decode must broadcast its packed-block scale");
     assert!(shader.contains("nibble == 14"), "IQ4_NL warp decode must preserve the nonlinear 16-value codebook");
-    assert_eq!(shader.matches("(cell < n)").count(), 1, "the uniform IQ4_NL output bound must guard the whole warp schedule");
+    // The m == 1 decode is emitted twice -- a 32-lane SIMD-group fast path and a generic fallback --
+    // and each schedule derives its single output `cell` and bounds it once.
+    let cells = shader.matches("const auto cell = ((blockIndex * warpsPerBlock) + warpInBlock);").count();
+    assert_eq!(cells, 2, "IQ4_NL: expected the SIMD-group fast path and the generic fallback schedule");
+    assert_eq!(shader.matches("(cell < n)").count(), cells, "the uniform IQ4_NL output bound must guard every warp schedule");
     let host = fs::read_to_string(metal_root.join("src/main.rs")).unwrap();
     assert!(host.contains("_blocks = if (1 == 1) { ((1 + 7) / 8)"), "Metal IQ4_NL dispatch must schedule one warp per output");
     let rocm_shader = fs::read_to_string(root.join("tensor_dynamic_iq4_nl_rocm/kernels/main.hip")).unwrap();
-    assert!(rocm_shader.contains("const auto scaleLane = ((lane / 32) * 32)"), "ROCm IQ4_NL wave64 must select a source lane for each packed block");
+    assert!(rocm_shader.contains("const auto scaleLane = ((lane >> 5) << 5)"), "ROCm IQ4_NL wave64 must select a source lane for each packed block");
 }
 
 #[test]

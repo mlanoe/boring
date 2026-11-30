@@ -1,0 +1,13 @@
+# `xs.count() < n` / `xs.count() << k` emit `xs.len() as isize` on the left of `<`: Rust reads
+# `isize <` as generic arguments unless the cast is parenthesised.
+def main():
+    let [int] xs = [1, 2, 3]
+    let int n = 4
+    let int k = 2
+    if xs.count() < n:
+        print "short"
+    if n > xs.count():
+        print "short2"
+    if xs.length < n * k:
+        print "short3"
+    print xs.count() << k

@@ -3279,3 +3279,66 @@ def test(Server'actor srv):
             code
         );
     }
+
+    #[test]
+    fn trailing_cast_on_left_of_lt_or_shl_is_parenthesised() {
+        // Rust parses `a as isize < b` / `a as isize << b` as generic arguments: a hard error.
+        assert_eq!(helpers::paren_trailing_cast("xs.len() as isize".to_string()), "(xs.len() as isize)");
+        assert_eq!(helpers::paren_trailing_cast("xs.len()".to_string()), "xs.len()");
+        assert_eq!(helpers::paren_trailing_cast("(a as isize)".to_string()), "(a as isize)");
+        let lt = helpers::fmt_binop("xs.len() as isize".to_string(), &BinOp::Lt, "n".to_string());
+        assert_eq!(lt, "((xs.len() as isize) < n)");
+        let shl = helpers::fmt_binop("xs.len() as isize".to_string(), &BinOp::Shl, "2".to_string());
+        assert_eq!(shl, "((xs.len() as isize) << 2)");
+        // Only `<`/`<<` need it; and the right operand of `<` is fine as is.
+        let gt = helpers::fmt_binop("xs.len() as isize".to_string(), &BinOp::Gt, "n".to_string());
+        assert_eq!(gt, "(xs.len() as isize > n)");
+    }
+
+    #[test]
+    fn count_compared_with_lt_emits_parenthesised_cast() {
+        let src = r#"
+def main():
+    let [int] xs = [1, 2, 3]
+    let int n = 4
+    if xs.count() < n:
+        print "short"
+    if n > xs.count():
+        print "short2"
+"#;
+        for threading in [ThreadingMode::Multi, ThreadingMode::Single] {
+            let code = transpile_src_with_config(src, TranspileConfig { threading, ..TranspileConfig::default() });
+            assert!(code.contains("(xs.len() as isize) <"), "got:\n{code}");
+            assert!(!code.contains("xs.len() as isize <"), "got:\n{code}");
+        }
+    }
+
+    #[test]
+    fn ecs_trait_object_casts_follow_threading_mode() {
+        let multi = "w.insertResource(Arc::<str>::from(base), Arc::new(res) as Arc<dyn Resource>);";
+        let single = rc_ecs_trait_objects(multi.to_string());
+        assert_eq!(single, "w.insertResource(Arc::<str>::from(base), Rc::new(res) as Rc<dyn Resource>);");
+        // Nested parens, parenthesised cast, several traits per line; plain `Arc::new` untouched.
+        let src = "a((Arc::new(Foo { x: f(1) }) as Arc<dyn Component>), Arc::new(Mutex::new(1)), Arc::new(g(2)) as Arc<dyn Event>);";
+        assert_eq!(
+            rc_ecs_trait_objects(src.to_string()),
+            "a((Rc::new(Foo { x: f(1) }) as Rc<dyn Component>), Arc::new(Mutex::new(1)), Rc::new(g(2)) as Rc<dyn Event>);"
+        );
+        // End to end: a single-threaded Boring-ECS build never emits an `Arc<dyn Resource>`
+        // cast, a multi-threaded one never emits `Rc<dyn Resource>`.
+        let prog = r#"
+@resource
+data Score:
+    int value = 0
+
+def main():
+    print "x"
+"#;
+        let tokens = crate::lexer::lex(prog).expect("lex error");
+        let program = crate::parser::parse(tokens).expect("parse error");
+        for (threading, bad) in [(ThreadingMode::Single, "Arc<dyn Resource>"), (ThreadingMode::Multi, "Rc<dyn Resource>")] {
+            let out = transpile_with_config(&program, TranspileConfig { threading, ..TranspileConfig::default() });
+            let all = std::iter::once(out.code.as_str()).chain(out.modules.iter().map(|(_, c)| c.as_str())).collect::<Vec<_>>().join("\n");
+            assert!(!all.contains(&format!(" as {bad}")), "{threading:?} leaked {bad}");
+        }
+    }

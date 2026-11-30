@@ -975,8 +975,9 @@ impl Transpiler {
             // hand-written operator overloads) — matching on `s.name == "Vec2"` alone
             // hijacked that one too (a hardcoded `f32` op-overload colliding with its real
             // `f64` fields, E0277), the same `view Image:`/ECS-`Image` collision this file's
-            // `is_ecs_image` check above exists to avoid.
-            if s.name == "Vec2" && s.fields.iter().any(|f| f.name == "x" && matches!(f.ty, Type::Float32)) {
+            // `is_ecs_image` check above exists to avoid. (The stdlib's own fields reach this
+            // point as `Named("float32")`, not `Type::Float32` — see `is_float32_ty`.)
+            if s.name == "Vec2" && s.fields.iter().any(|f| f.name == "x" && is_float32_ty(&f.ty)) {
                 self.blank();
                 self.line("impl Vec2 { pub const ONE: Vec2 = Vec2 { x: 1.0, y: 1.0 }; }");
                 self.line("impl std::ops::Mul<f32> for Vec2 { type Output = Vec2; fn mul(self, rhs: f32) -> Vec2 { Vec2 { x: self.x * rhs, y: self.y * rhs } } }");
@@ -4111,4 +4112,17 @@ fn rename_self_token(code: &str, to: &str) -> String {
         }
     }
     out
+}
+
+/// Whether `ty` is the 32-bit float, however the field got there: `Type::Float32` once resolved,
+/// or still the bare `Named("float32"|"f32")` the parser leaves a stdlib-declared field's type as
+/// (the shape-guard on the real ECS `Vec2` must accept both, or the stdlib type silently loses
+/// its `ONE` constant / `Mul<f32>` impl). A user type's `float` (f64) never matches.
+fn is_float32_ty(ty: &Type) -> bool {
+    match ty {
+        Type::Float32 => true,
+        Type::Named(n) => n == "float32" || n == "f32",
+        Type::Mut(inner) => is_float32_ty(inner),
+        _ => false,
+    }
 }

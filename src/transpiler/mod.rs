@@ -650,7 +650,7 @@ pub fn transpile_with_config(program: &Program, config: TranspileConfig) -> Tran
         eprintln!("type table check: {} positions agree, {} differ; {} by-name reads agree, {} differ; {} decisions agree, {} differ; {} declared-type reads agree, {} same type other representation, {} differ, {} walk only; {} scalar-type reads agree, {} differ, {} walk only; {} std-type reads, {} with an entry, {} agree, {} differ, {} walk only; {} initialiser reads with an entry: {} agree, {} differ, {} unsure, {} stray; {} last-use sets agree, {} differ; {} last-use representation tests agree, {} differ, {} of them forbidding the move; {} lock reads agree, {} differ; {} rwlock reads agree, {} differ; {} mutex and {} rwlock reads found the local held", tt.hits, tt.conflicts, tt.local_hits, tt.local_conflicts, tt.decision_hits, tt.decision_conflicts, tt.vt_hits, tt.vt_repr, tt.vt_conflicts, tt.vt_walk_only, tt.sc_hits, tt.sc_conflicts, tt.sc_walk_only, tt.std_reads, tt.std_reads_known, tt.std_hits, tt.std_conflicts, tt.std_walk_only, tt.init_reads, tt.init_hits, tt.init_conflicts, tt.init_unsure, tt.init_stray, tt.lu_hits, tt.lu_conflicts, tt.rep_hits, tt.rep_conflicts, tt.rep_blocked, tt.lock_hits, tt.lock_conflicts, tt.rw_hits, tt.rw_conflicts, tt.lock_held, tt.rw_held);
     }
     let apply_single_thread_fixups = |s: String| -> String {
-        s
+        rc_ecs_trait_objects(s)
             .replace("Arc::<str>::from", "Rc::<str>::from")
             .replace("Arc::from(", "Rc::from(")
             .replace("Arc::clone(", "Rc::clone(")
@@ -7269,3 +7269,53 @@ mod tests;
 
 mod tensor;
 pub(crate) mod tensor_host;
+
+/// Single-thread mode: the ECS `World` stores `Rc<dyn Component>` / `Rc<dyn Resource>` /
+/// `Rc<dyn Event>` (`'shared` is `Rc` there), but the ECS emitters write
+/// `Arc::new(x) as Arc<dyn Component>` unconditionally. Rewrite every such unsizing cast to
+/// `Rc` — the same textual treatment the `Arc<str>` key type gets in
+/// `apply_single_thread_fixups`, applied to `Arc::new(<balanced>) as Arc<dyn Trait>` so a
+/// plain `Arc::new(..)` elsewhere (a `Mutex`, a static) is left alone.
+pub(crate) fn rc_ecs_trait_objects(s: String) -> String {
+    const TRAITS: [&str; 3] = ["Component", "Resource", "Event"];
+    let mut s = s;
+    for tr in TRAITS {
+        let needle = format!(" as Arc<dyn {tr}>");
+        let mut from = 0;
+        while let Some(rel) = s[from..].find(&needle) {
+            let at = from + rel;
+            let end = at + needle.len();
+            // The cast operand: a balanced `Arc::new( ... )` ending right before ` as`.
+            let mut start = None;
+            if s[..at].ends_with(')') {
+                let bytes = s.as_bytes();
+                let mut depth = 0i32;
+                let mut i = at;
+                while i > 0 {
+                    i -= 1;
+                    match bytes[i] {
+                        b')' => depth += 1,
+                        b'(' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                if s[..i].ends_with("Arc::new") { start = Some(i - "Arc::new".len()); }
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let new_cast = format!(" as Rc<dyn {tr}>");
+            // Replace the (later) cast first so the operand's offsets stay valid.
+            s.replace_range(at..end, &new_cast);
+            let mut resume = at + new_cast.len();
+            if let Some(st) = start {
+                s.replace_range(st..st + "Arc::new".len(), "Rc::new");
+                resume -= 1;
+            }
+            from = resume;
+        }
+    }
+    s
+}

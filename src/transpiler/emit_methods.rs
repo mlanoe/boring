@@ -3221,11 +3221,14 @@ impl Transpiler {
             "indexOf" => {
                 let sub_s = args.first().map(|a| self.emit_expr(&a.value))
                     .unwrap_or_else(|| "\"\"".to_string());
-                // Use &* to coerce Arc<str>/Arc<str> argument to &str for str::find. `find`
+                // `AsRef::<str>::as_ref(&arg)` yields a `&str` for the needle whatever its
+                // reference depth: `Rc<str>`/`Arc<str>`, `&Rc<str>`/`&Arc<str>` (a payload
+                // borrowed by a `match`/`if let`), `&str` or `String` (`&*arg` only peels one
+                // layer, so a borrowed `Arc<str>` stayed `&Arc<str>`, not a `Pattern`). `find`
                 // yields a UTF-8 byte offset; Boring offsets are Unicode scalar values (the
                 // unit of `length`/`slice`/`s[i]`), so convert by counting the prefix's chars.
                 return Some(format!(
-                    "{{ let __s: &str = &*{}; __s.find(&*{}).map(|i| __s[..i].chars().count() as isize) }}",
+                    "{{ let __s: &str = &*{}; __s.find(AsRef::<str>::as_ref(&{})).map(|i| __s[..i].chars().count() as isize) }}",
                     obj_s, sub_s
                 ));
             }
