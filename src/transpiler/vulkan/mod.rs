@@ -71,6 +71,7 @@ pub(crate) fn transpile_vulkan_with_tensor_config(
         resolve_effective_kernels(program);
 
     let use_override = device::has_dynamic_block_sizes(program);
+    let block_sizes = device::collect_block_sizes(program);
     let (device_glsl, device_errors) =
         device::emit_device_glsl(program, &effective_kernels, &kernel_consts, use_override);
 
@@ -103,6 +104,7 @@ pub(crate) fn transpile_vulkan_with_tensor_config(
         needs_async_runtime,
         threading,
         use_override,
+        &block_sizes,
     );
     let mut host_rs = crate::transpiler::emit_kernel::strip_fixed_casts(&host_rs);
     let (fixed_prelude, fixed_errors) =

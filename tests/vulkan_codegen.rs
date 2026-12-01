@@ -86,6 +86,9 @@ kernel AddOne:
     assert!(glsl.contains("layout(push_constant) uniform AddOneParams"), "{glsl}");
     assert!(rs.contains("use ash::vk;"), "{rs}");
     assert!(rs.contains("required_subgroup_size(32)"), "{rs}");
+    assert!(rs.contains("BORING_VK_PIPELINE_CACHE"), "{rs}");
+    assert!(rs.contains("BORING_VK_PROFILE"), "{rs}");
+    assert!(rs.contains("cmd_write_timestamp"), "{rs}");
     assert!(build_rs.contains("KERNEL_"), "{build_rs}");
     assert!(toml.contains("ash = \"0.38\""), "{toml}");
     assert!(toml.contains("shaderc = \"0.10\""), "{toml}");

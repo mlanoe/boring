@@ -18,6 +18,7 @@ pub(super) fn emit_host_rs(
     needs_async_runtime: bool,
     threading: crate::transpiler::ThreadingMode,
     use_override: bool,
+    block_sizes: &std::collections::HashMap<String, (u32, u32, u32)>,
 ) -> (String, Vec<TranspileError>) {
     let mut e = HostEmitter::new(
         program,
@@ -31,6 +32,7 @@ pub(super) fn emit_host_rs(
     e.needs_async_runtime = needs_async_runtime;
     e.threading = threading;
     e.use_override = use_override;
+    e.block_sizes = block_sizes.clone();
     e.emit();
     (e.out, e.errors)
 }
@@ -49,6 +51,7 @@ struct HostEmitter<'a> {
     threading: crate::transpiler::ThreadingMode,
     use_override: bool,
     requires_f16: bool,
+    block_sizes: std::collections::HashMap<String, (u32, u32, u32)>,
     errors: Vec<TranspileError>,
 }
 
@@ -73,6 +76,7 @@ impl<'a> HostEmitter<'a> {
             threading: crate::transpiler::ThreadingMode::Multi,
             use_override: false,
             requires_f16: false,
+            block_sizes: std::collections::HashMap::new(),
             errors: Vec::new(),
         }
     }
@@ -412,8 +416,19 @@ impl<'a> HostEmitter<'a> {
         self.line(&format!(
             "            let spv: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}.spv\"));"
         ));
+        let default_spec = if self.use_override {
+            let (bx, by, bz) = self
+                .block_sizes
+                .get(name)
+                .or_else(|| self.block_sizes.get(&name.to_lowercase()))
+                .copied()
+                .unwrap_or((1, 1, 1));
+            format!("Some(({bx}, {by}, {bz}))")
+        } else {
+            "None".to_string()
+        };
         self.line(&format!(
-            "            std::sync::Arc::new(device.create_compute_pipeline(spv, {num_storage_bindings}, {push_const_size}, None))"
+            "            std::sync::Arc::new(device.create_compute_pipeline(\"{name}\", spv, {num_storage_bindings}, {push_const_size}, {default_spec}))"
         ));
         self.line("        });");
         self.line("        let pipeline = std::sync::Arc::clone(pipeline);");
@@ -643,7 +658,7 @@ impl<'a> HostEmitter<'a> {
                 "                let spv: &[u8] = include_bytes!(concat!(env!(\"OUT_DIR\"), \"/{name}.spv\"));"
             ));
             self.line(&format!(
-                "                let p = std::sync::Arc::new(self.device.create_compute_pipeline(spv, {num_storage_bindings}, {push_const_size}, Some((bx, by, bz))));"
+                "                let p = std::sync::Arc::new(self.device.create_compute_pipeline(\"{name}\", spv, {num_storage_bindings}, {push_const_size}, Some((bx, by, bz))));"
             ));
             self.line("                guard.insert((bx, by, bz), std::sync::Arc::clone(&p));");
             self.line("                p");
@@ -1021,6 +1036,7 @@ struct __BoringVkBatch {
     ctx: std::sync::Arc<__BoringVkCtx>,
     cmd: vk::CommandBuffer,
     n: usize,
+    prof_entries: Vec<(&'static str, u32)>,
 }
 
 thread_local! {
@@ -1038,6 +1054,7 @@ thread_local! {
 
 pub struct __BoringVkPipeline {
     device: ash::Device,
+    pub name: &'static str,
     pub pipeline: vk::Pipeline,
     pub layout: vk::PipelineLayout,
     pub desc_layout: vk::DescriptorSetLayout,
@@ -1064,6 +1081,12 @@ pub struct __BoringVkCtx {
     cmd_pool: std::sync::Mutex<vk::CommandPool>,
     desc_pool: std::sync::Mutex<vk::DescriptorPool>,
     fence: std::sync::Mutex<vk::Fence>,
+    pipeline_cache: vk::PipelineCache,
+    pipeline_cache_path: Option<std::path::PathBuf>,
+    pipeline_cache_dirty: std::sync::atomic::AtomicBool,
+    prof_query_pool: Option<vk::QueryPool>,
+    prof_timestamp_period: f32,
+    prof_cap: u32,
     pub subgroup_size_control: bool,
     pub min_subgroup_size: u32,
     pub max_subgroup_size: u32,
@@ -1192,6 +1215,38 @@ impl __BoringVkCtx {
             ).expect("create_descriptor_pool failed");
             let fence = device.create_fence(&vk::FenceCreateInfo::default(), None).expect("create_fence failed");
 
+            let pipeline_cache_path = match std::env::var_os("BORING_VK_PIPELINE_CACHE") {
+                Some(v) if v.is_empty() || v == "0" => None,
+                Some(v) => Some(std::path::PathBuf::from(v)),
+                None => Some(std::env::temp_dir().join(format!(
+                    "boring_vk_pipeline_cache_{:04x}_{:04x}_{:08x}.bin",
+                    props.vendor_id, props.device_id, props.driver_version
+                ))),
+            };
+            let initial_cache = pipeline_cache_path
+                .as_ref()
+                .and_then(|p| std::fs::read(p).ok())
+                .unwrap_or_default();
+            let pc_info = vk::PipelineCacheCreateInfo::default().initial_data(&initial_cache);
+            let pipeline_cache = device
+                .create_pipeline_cache(&pc_info, None)
+                .or_else(|_| device.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None))
+                .expect("create_pipeline_cache failed");
+
+            let prof_enabled = std::env::var_os("BORING_VK_PROFILE")
+                .is_some_and(|v| !v.is_empty() && v != "0");
+            let ts_bits = qfamilies[qfi as usize].timestamp_valid_bits;
+            let ts_period = props.limits.timestamp_period;
+            let prof_cap = 4096u32;
+            let prof_query_pool = if prof_enabled && ts_bits > 0 && ts_period > 0.0 {
+                let qp_info = vk::QueryPoolCreateInfo::default()
+                    .query_type(vk::QueryType::TIMESTAMP)
+                    .query_count(prof_cap);
+                device.create_query_pool(&qp_info, None).ok()
+            } else {
+                None
+            };
+
             let device_name = std::ffi::CStr::from_ptr(props.device_name.as_ptr()).to_string_lossy().into_owned();
             let device_class = match props.device_type {
                 vk::PhysicalDeviceType::DISCRETE_GPU => "discrete",
@@ -1224,6 +1279,12 @@ impl __BoringVkCtx {
                 cmd_pool: std::sync::Mutex::new(cmd_pool),
                 desc_pool: std::sync::Mutex::new(desc_pool),
                 fence: std::sync::Mutex::new(fence),
+                pipeline_cache,
+                pipeline_cache_path,
+                pipeline_cache_dirty: std::sync::atomic::AtomicBool::new(false),
+                prof_query_pool,
+                prof_timestamp_period: ts_period,
+                prof_cap,
                 subgroup_size_control,
                 min_subgroup_size: min_sg,
                 max_subgroup_size: max_sg,
@@ -1253,6 +1314,7 @@ impl __BoringVkCtx {
 
     pub fn create_compute_pipeline(
         &self,
+        name: &'static str,
         spv_bytes: &[u8],
         num_storage_bindings: usize,
         push_constant_size: u32,
@@ -1328,15 +1390,35 @@ impl __BoringVkCtx {
             let cp_info = vk::ComputePipelineCreateInfo::default()
                 .stage(stage)
                 .layout(layout);
-            let pipelines = self.device.create_compute_pipelines(vk::PipelineCache::null(), &[cp_info], None)
+            let pipelines = self.device.create_compute_pipelines(self.pipeline_cache, &[cp_info], None)
                 .expect("create_compute_pipelines failed");
+            self.pipeline_cache_dirty.store(true, std::sync::atomic::Ordering::Release);
             self.device.destroy_shader_module(shader, None);
 
             __BoringVkPipeline {
                 device: self.device.clone(),
+                name,
                 pipeline: pipelines[0],
                 layout,
                 desc_layout,
+            }
+        }
+    }
+
+    fn flush_pipeline_cache(&self) {
+        if let Some(ref path) = self.pipeline_cache_path {
+            if self.pipeline_cache_dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                if let Ok(data) = unsafe { self.device.get_pipeline_cache_data(self.pipeline_cache) } {
+                    if !data.is_empty() {
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let tmp = path.with_extension("tmp");
+                        if std::fs::write(&tmp, &data).is_ok() {
+                            let _ = std::fs::rename(&tmp, path);
+                        }
+                    }
+                }
             }
         }
     }
@@ -1498,6 +1580,7 @@ fn __boring_vk_submit_and_wait(ctx: &std::sync::Arc<__BoringVkCtx>, cmd: vk::Com
         ctx.device.free_command_buffers(*pool, &cmds);
     }
     __boring_vk_flush_pool();
+    ctx.flush_pipeline_cache();
 }
 
 fn __boring_vk_alloc_cmd(ctx: &std::sync::Arc<__BoringVkCtx>) -> vk::CommandBuffer {
@@ -1515,11 +1598,43 @@ fn __boring_vk_alloc_cmd(ctx: &std::sync::Arc<__BoringVkCtx>) -> vk::CommandBuff
     }
 }
 
+fn __boring_vk_report_prof(ctx: &std::sync::Arc<__BoringVkCtx>, entries: &[(&'static str, u32)]) {
+    let Some(pool) = ctx.prof_query_pool else { return; };
+    if entries.is_empty() { return; }
+    let count = entries.len() * 2;
+    let mut raw = vec![0u64; count];
+    let res = unsafe {
+        ctx.device.get_query_pool_results(
+            pool,
+            0,
+            &mut raw,
+            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+        )
+    };
+    if res.is_err() { return; }
+    let period_ms = (ctx.prof_timestamp_period as f64) * 1e-6;
+    let mut agg: std::collections::HashMap<&'static str, (usize, f64)> = std::collections::HashMap::new();
+    let mut total_ms = 0.0f64;
+    for &(name, q0) in entries {
+        let i = q0 as usize;
+        let dt_ms = (raw[i + 1].saturating_sub(raw[i]) as f64) * period_ms;
+        total_ms += dt_ms;
+        let e = agg.entry(name).or_insert((0, 0.0));
+        e.0 += 1;
+        e.1 += dt_ms;
+    }
+    let mut ranked: Vec<(&'static str, usize, f64)> = agg.into_iter().map(|(k, (n, ms))| (k, n, ms)).collect();
+    ranked.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
+    let top: Vec<String> = ranked.iter().take(6).map(|(k, n, ms)| format!("{k}={ms:.3}ms({n}x)")).collect();
+    eprintln!("[vk-prof] batch {} dispatches, {:.3} ms GPU: {}", entries.len(), total_ms, top.join(", "));
+}
+
 fn __boring_vk_commit() {
     let batch = __BORING_VK_BATCH.with(|b| b.borrow_mut().take());
     if let Some(b) = batch {
         unsafe { b.ctx.device.end_command_buffer(b.cmd).expect("end_command_buffer"); }
         __boring_vk_submit_and_wait(&b.ctx, b.cmd);
+        __boring_vk_report_prof(&b.ctx, &b.prof_entries);
     }
 }
 
@@ -1541,24 +1656,41 @@ fn __boring_vk_record_dispatch(
     if limit <= 1 {
         __boring_vk_commit();
         let cmd = __boring_vk_alloc_cmd(ctx);
+        let mut prof_entries: Vec<(&'static str, u32)> = Vec::new();
         unsafe {
+            if let Some(pool) = ctx.prof_query_pool {
+                ctx.device.cmd_reset_query_pool(cmd, pool, 0, 2);
+                ctx.device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::TOP_OF_PIPE, pool, 0);
+            }
             ctx.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::COMPUTE, pipeline.pipeline);
             ctx.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::COMPUTE, pipeline.layout, 0, &[ds], &[]);
             if let Some(pc) = push_bytes {
                 ctx.device.cmd_push_constants(cmd, pipeline.layout, vk::ShaderStageFlags::COMPUTE, 0, pc);
             }
             ctx.device.cmd_dispatch(cmd, gx, gy, gz);
+            if let Some(pool) = ctx.prof_query_pool {
+                ctx.device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::COMPUTE_SHADER, pool, 1);
+                prof_entries.push((pipeline.name, 0));
+            }
             ctx.device.end_command_buffer(cmd).expect("end_command_buffer");
         }
         __boring_vk_submit_and_wait(ctx, cmd);
+        __boring_vk_report_prof(ctx, &prof_entries);
         return;
     }
     let need_commit = __BORING_VK_BATCH.with(|b| {
         let mut slot = b.borrow_mut();
-        let batch = slot.get_or_insert_with(|| __BoringVkBatch {
-            ctx: std::sync::Arc::clone(ctx),
-            cmd: __boring_vk_alloc_cmd(ctx),
-            n: 0,
+        let batch = slot.get_or_insert_with(|| {
+            let cmd = __boring_vk_alloc_cmd(ctx);
+            if let Some(pool) = ctx.prof_query_pool {
+                unsafe { ctx.device.cmd_reset_query_pool(cmd, pool, 0, ctx.prof_cap); }
+            }
+            __BoringVkBatch {
+                ctx: std::sync::Arc::clone(ctx),
+                cmd,
+                n: 0,
+                prof_entries: Vec::new(),
+            }
         });
         unsafe {
             if batch.n > 0 {
@@ -1575,12 +1707,25 @@ fn __boring_vk_record_dispatch(
                     &[],
                 );
             }
+            let prof_q0 = ctx.prof_query_pool.and_then(|pool| {
+                let q0 = (batch.prof_entries.len() as u32) * 2;
+                if q0 + 2 <= ctx.prof_cap {
+                    ctx.device.cmd_write_timestamp(batch.cmd, vk::PipelineStageFlags::COMPUTE_SHADER, pool, q0);
+                    Some((pool, q0))
+                } else {
+                    None
+                }
+            });
             ctx.device.cmd_bind_pipeline(batch.cmd, vk::PipelineBindPoint::COMPUTE, pipeline.pipeline);
             ctx.device.cmd_bind_descriptor_sets(batch.cmd, vk::PipelineBindPoint::COMPUTE, pipeline.layout, 0, &[ds], &[]);
             if let Some(pc) = push_bytes {
                 ctx.device.cmd_push_constants(batch.cmd, pipeline.layout, vk::ShaderStageFlags::COMPUTE, 0, pc);
             }
             ctx.device.cmd_dispatch(batch.cmd, gx, gy, gz);
+            if let Some((pool, q0)) = prof_q0 {
+                ctx.device.cmd_write_timestamp(batch.cmd, vk::PipelineStageFlags::COMPUTE_SHADER, pool, q0 + 1);
+                batch.prof_entries.push((pipeline.name, q0));
+            }
         }
         batch.n += 1;
         batch.n >= limit
