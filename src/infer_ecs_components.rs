@@ -194,6 +194,16 @@ fn record_let_var_type(
     }
 }
 
+fn is_ecs_spawn_or_insert(recv: &Expr, method: &str, args: &[Arg]) -> bool {
+    match method {
+        "spawn" => matches!(&recv.kind, ExprKind::Var(n) if n == "commands")
+            || matches!(&recv.kind, ExprKind::Field(_, f) if f == "commands"),
+        "insert" => args.len() == 1
+            && matches!(&recv.kind, ExprKind::MethodCall(_, m, _) if m == "entity"),
+        _ => false,
+    }
+}
+
 fn scan_expr_and_stmts(
     candidates: &HashSet<String>,
     fn_return_structs: &HashMap<String, Vec<String>>,
@@ -214,7 +224,7 @@ fn scan_expr_and_stmts(
                 collect_component_expr_types(&arg.value, candidates, fn_return_structs, *vt, inferred);
             }
         }
-        ExprKind::MethodCall(_, method, args) if method == "spawn" || method == "insert" => {
+        ExprKind::MethodCall(recv, method, args) if is_ecs_spawn_or_insert(recv, method, args) => {
             let vt = var_types_cell.borrow();
             for arg in args {
                 collect_component_expr_types(&arg.value, candidates, fn_return_structs, *vt, inferred);
@@ -249,7 +259,7 @@ fn scan_expr(
                 collect_component_expr_types(&arg.value, candidates, fn_return_structs, var_types, inferred);
             }
         }
-        ExprKind::MethodCall(_, method, args) if method == "spawn" || method == "insert" => {
+        ExprKind::MethodCall(recv, method, args) if is_ecs_spawn_or_insert(recv, method, args) => {
             for arg in args {
                 collect_component_expr_types(&arg.value, candidates, fn_return_structs, var_types, inferred);
             }

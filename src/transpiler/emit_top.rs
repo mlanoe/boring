@@ -1995,7 +1995,11 @@ impl Transpiler {
     }
 
     pub(crate) fn emit_fn(&mut self, f: &FnDecl, self_ty: Option<&str>) {
-        if self.is_ecs_fn(f) {
+        let is_ecs = match self_ty {
+            Some(st) => self.is_ecs_component_method(st, f),
+            None => self.is_ecs_fn(f),
+        };
+        if is_ecs {
             self.emit_ecs_fn(f, self_ty);
             return;
         }

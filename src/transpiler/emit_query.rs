@@ -575,6 +575,10 @@ impl Transpiler {
         }
     }
 
+    pub(crate) fn is_ecs_component_method(&self, struct_name: &str, m: &FnDecl) -> bool {
+        self.ecs_component_types.contains(struct_name) && self.is_ecs_fn(m)
+    }
+
     pub(crate) fn is_ecs_fn(&self, f: &FnDecl) -> bool {
         if let Some(ret) = &f.return_ty {
             if !matches!(ret, Type::Void | Type::Nil) {

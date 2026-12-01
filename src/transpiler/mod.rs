@@ -851,6 +851,7 @@ struct Transpiler {
     pub(crate) ecs_context_mut_resource_types: std::collections::HashSet<String>,
     /// Component types defined with `@component`.
     pub(crate) ecs_component_types: std::collections::HashSet<String>,
+    pub(crate) phantom_structs: std::collections::HashSet<String>,
     /// `@require(Transform, Collider)` on a `@component` declaration: component type name ->
     /// the other component type names to auto-insert whenever this one is spawned. Mirrors
     /// real Bevy's own `#[require(...)]`; the checker (`check_struct`) already rejects it on
@@ -2045,6 +2046,7 @@ impl Transpiler {
             ecs_context_resource_types: Vec::new(),
             ecs_context_mut_resource_types: std::collections::HashSet::new(),
             ecs_component_types: std::collections::HashSet::new(),
+            phantom_structs: std::collections::HashSet::new(),
             component_requires: std::collections::HashMap::new(),
             current_fn_name: None,
             deep_scanned_programs: Vec::new(),
@@ -3851,10 +3853,10 @@ impl Transpiler {
                 self.line("fn main() {");
                 self.indent += 1;
                 if self.config.ecs_backend == EcsBackend::Boring {
-                    self.line("let mut app = build_app();");
                     if self.config.ecs_window {
-                        self.line("run_ecs_window(&mut app);");
+                        self.line("__boring_display_run(|| { let mut app = build_app(); run_ecs_window(&mut app); });");
                     } else {
+                        self.line("let mut app = build_app();");
                         self.line("run_ecs_app(&mut app);");
                     }
                 } else {
@@ -5660,6 +5662,12 @@ impl Transpiler {
             match item {
                 Item::Struct(s) => {
                     self.user_types.insert(s.name.clone());
+                    if self.config.ecs_backend == EcsBackend::Boring
+                        && matches!(s.name.as_str(), "Handle" | "Assets" | "ButtonInput" | "MessageReader")
+                        && !s.type_params.is_empty()
+                    {
+                        self.phantom_structs.insert(s.name.clone());
+                    }
                     if s.is_component {
                         self.ecs_component_types.insert(s.name.clone());
                         if let Some(attr) = s.attrs.iter().find(|a| a.name == "require") {

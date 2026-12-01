@@ -537,6 +537,7 @@ impl Transpiler {
             self.line(&format!("{}{}: {},", fvis, escape_rust_keyword(&f.name), ty_s));
         }
         if self.config.ecs_backend == EcsBackend::Boring && matches!(s.name.as_str(), "Handle" | "Assets" | "ButtonInput" | "MessageReader") && !s.type_params.is_empty() {
+            self.phantom_structs.insert(s.name.clone());
             let tp_name = &s.type_params[0];
             self.line(&format!("pub _phantom: std::marker::PhantomData<fn() -> {}>,", tp_name));
             if s.name == "Assets" {
@@ -676,7 +677,7 @@ impl Transpiler {
         // If there are no declared protocols, emit everything here (no trait to split against).
         let has_protocols = !s.protocols.is_empty();
         for f in &s.methods {
-            if self.is_ecs_fn(f) { continue; }
+            if self.is_ecs_component_method(&s.name, f) { continue; }
             if self.config.ecs_backend == EcsBackend::Boring && s.name == "Assets" && f.name == "add" {
                 continue;
             }
@@ -811,9 +812,9 @@ impl Transpiler {
             self.line("}");
         }
 
-        // ECS methods declared inside the component/struct: emit as Bevy systems.
+        // ECS methods declared inside a component struct: emit as ECS systems.
         for m in &s.methods {
-            if self.is_ecs_fn(m) {
+            if self.is_ecs_component_method(&s.name, m) {
                 self.emit_ecs_fn(m, Some(&s.name));
             }
         }

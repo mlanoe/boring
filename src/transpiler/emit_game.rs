@@ -160,7 +160,7 @@ impl Transpiler {
             match item {
                 Item::Struct(s) => {
                     for m in &s.methods {
-                        if self.is_ecs_fn(m) {
+                        if self.is_ecs_component_method(&s.name, m) {
                             let fn_name = escape_rust_keyword(&format!("{}_{}", camel_to_snake(&s.name), camel_to_snake(&m.name)));
                             let is_obs_by_param = m.params.first().and_then(|p| p.ty.as_ref()).map(|ty| {
                                 match ty {
@@ -589,7 +589,7 @@ impl Transpiler {
             match item {
                 Item::Struct(s) => {
                     for m in &s.methods {
-                        if self.is_ecs_fn(m) {
+                        if self.is_ecs_component_method(&s.name, m) {
                             let fn_name = escape_rust_keyword(&format!("{}_{}", camel_to_snake(&s.name), camel_to_snake(&m.name)));
                             if let Some(ev) = observer_event_of(m) {
                                 observers.entry(ev).or_default().push(fn_name);
@@ -942,34 +942,57 @@ impl Transpiler {
         self.line("let __text_writer = __world.getResource(Arc::<str>::from(\"TextUiWriter\")).and_then(|r| r.boring_as_any().downcast_ref::<TextUiWriter>().cloned());");
         self.line("if !__draw.is_empty() || !__text_entities.is_empty() || !__text2d_entities.is_empty() || __cleared {");
         self.indent += 1;
-        self.line("if !__cleared { fb.clear(clear_color.clone()); }");
+        self.line("let fw = fb.width.max(1); let fh = fb.height.max(1);");
+        self.line("let __ecs_hex = |c: &Color| -> Arc<str> {");
+        self.line("    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u8;");
+        self.line("    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u8;");
+        self.line("    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u8;");
+        self.line("    let a = (c.a.clamp(0.0, 1.0) * 255.0).round() as u8;");
+        self.line("    Arc::<str>::from(format!(\"#{:02X}{:02X}{:02X}{:02X}\", r, g, b, a))");
+        self.line("};");
+        self.line("let __mk_cmd = |kind: &str, x: f64, y: f64, w: f64, h: f64, text: Arc<str>, hex: Arc<str>, radius: f64| Command {");
+        self.line("    kind: Arc::<str>::from(kind), x, y, w, h, text, color: Arc::<str>::from(\"\"), node: -1, glyph: -1, style: 0, hex, value: 0.0, dx: 0.0, dy: 0.0, radius,");
+        self.line("};");
+        self.line("let mut __cmds: Vec<Command> = Vec::new();");
+        self.line("let mut __bitmaps: Vec<Bitmap> = Vec::new();");
+        self.line("if !__cleared {");
+        self.line("    __cmds.push(__mk_cmd(\"FillRect\", 0.0, 0.0, fw as f64, fh as f64, Arc::<str>::from(\"\"), __ecs_hex(clear_color), 0.0));");
+        self.line("} else if fb.pixels.len() == (fw * fh) as usize {");
+        self.line("    let __bg_px: Vec<usize> = fb.pixels.iter().map(|&p| p as usize).collect();");
+        self.line("    __bitmaps.push(Bitmap { name: Arc::<str>::from(\"__fb_bg\"), width: fw, height: fh, pixels: __bg_px });");
+        self.line("    __cmds.push(__mk_cmd(\"DrawImage\", 0.0, 0.0, fw as f64, fh as f64, Arc::<str>::from(\"__fb_bg\"), Arc::<str>::from(\"\"), 0.0));");
+        self.line("}");
         self.line("__draw.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));");
-        self.line("for (_, cx, cy, rw, rh, col, is_circle, img_opt) in __draw {");
+        self.line("for (idx_d, (_, cx, cy, rw, rh, col, is_circle, img_opt)) in __draw.into_iter().enumerate() {");
         self.indent += 1;
+        self.line("let dw = rw.abs() as f64; let dh = rh.abs() as f64;");
+        self.line("let sx0 = (fw as f64) * 0.5 + (cx as f64) - dw * 0.5;");
+        self.line("let sy0 = (fh as f64) * 0.5 - (cy as f64) - dh * 0.5;");
         self.line("if let Some((iw, ih, data, flip_x, flip_y)) = img_opt {");
-        self.line("    let fw = fb.width.max(1); let fh = fb.height.max(1);");
-        self.line("    let dw = rw.abs().round() as isize; let dh = rh.abs().round() as isize;");
-        self.line("    if dw > 0 && dh > 0 && iw > 0 && ih > 0 {");
-        self.line("        let sx0 = ((fw as f32) * 0.5 + cx - (dw as f32) * 0.5).round() as isize;");
-        self.line("        let sy0 = ((fh as f32) * 0.5 - cy - (dh as f32) * 0.5).round() as isize;");
-        self.line("        for dy in 0..dh { let py = sy0 + dy; if py < 0 || py >= fh { continue; }");
-        self.line("            let src_y = if flip_y { ih - 1 - (dy * ih / dh) } else { dy * ih / dh };");
-        self.line("            for dx in 0..dw { let px = sx0 + dx; if px < 0 || px >= fw { continue; }");
-        self.line("                let src_x = if flip_x { iw - 1 - (dx * iw / dw) } else { dx * iw / dw };");
-        self.line("                let si = ((src_y * iw + src_x) * 4) as usize;");
-        self.line("                if si + 3 < data.len() {");
-        self.line("                    let sa = (data[si + 3] as f32 / 255.0) * col.a;");
-        self.line("                    if sa > 0.01 {");
-        self.line("                        let sr = (data[si] as f32 * col.r).min(255.0) as u32; let sg = (data[si + 1] as f32 * col.g).min(255.0) as u32; let sb = (data[si + 2] as f32 * col.b).min(255.0) as u32;");
-        self.line("                        let di = (py * fw + px) as usize;");
-        self.line("                        if sa >= 0.99 { fb.pixels[di] = (0xFF << 24) | (sr << 16) | (sg << 8) | sb; }");
-        self.line("                        else { let dst = fb.pixels[di]; let dr = (dst >> 16) & 0xFF; let dg = (dst >> 8) & 0xFF; let db = dst & 0xFF; let ia = 1.0 - sa; let nr = ((sr as f32 * sa + dr as f32 * ia) as u32).min(255); let ng = ((sg as f32 * sa + dg as f32 * ia) as u32).min(255); let nb = ((sb as f32 * sa + db as f32 * ia) as u32).min(255); fb.pixels[di] = (0xFF << 24) | (nr << 16) | (ng << 8) | nb; }");
-        self.line("                    }");
-        self.line("                }");
+        self.line("    if dw > 0.0 && dh > 0.0 && iw > 0 && ih > 0 {");
+        self.line("        let mut px_buf: Vec<usize> = Vec::with_capacity((iw * ih) as usize);");
+        self.line("        for py in 0..ih { let sy = if flip_y { ih - 1 - py } else { py };");
+        self.line("            for px in 0..iw { let sx = if flip_x { iw - 1 - px } else { px };");
+        self.line("                let si = ((sy * iw + sx) * 4) as usize;");
+        self.line("                let packed = if si + 3 < data.len() {");
+        self.line("                    let sr = (data[si] as f32 * col.r).min(255.0) as usize;");
+        self.line("                    let sg = (data[si + 1] as f32 * col.g).min(255.0) as usize;");
+        self.line("                    let sb = (data[si + 2] as f32 * col.b).min(255.0) as usize;");
+        self.line("                    let sa = (data[si + 3] as f32 * col.a).min(255.0) as usize;");
+        self.line("                    (sa << 24) | (sr << 16) | (sg << 8) | sb");
+        self.line("                } else { 0 };");
+        self.line("                px_buf.push(packed);");
         self.line("            }");
         self.line("        }");
+        self.line("        let bname = Arc::<str>::from(format!(\"__sp_{idx_d}\"));");
+        self.line("        __bitmaps.push(Bitmap { name: bname.clone(), width: iw, height: ih, pixels: px_buf });");
+        self.line("        __cmds.push(__mk_cmd(\"DrawImage\", sx0, sy0, dw, dh, bname, Arc::<str>::from(\"\"), 0.0));");
         self.line("    }");
-        self.line("} else if is_circle { fb.fillCircle((cx) as f32, (cy) as f32, (rw.abs() / 2.0) as f32, &col); } else { fb.fillRect((cx) as f32, (cy) as f32, (rw.abs()) as f32, (rh.abs()) as f32, &col); }");
+        self.line("} else if is_circle {");
+        self.line("    __cmds.push(__mk_cmd(\"FillRect\", sx0, sy0, dw, dh, Arc::<str>::from(\"\"), __ecs_hex(&col), dw.min(dh) * 0.5));");
+        self.line("} else {");
+        self.line("    __cmds.push(__mk_cmd(\"FillRect\", sx0, sy0, dw, dh, Arc::<str>::from(\"\"), __ecs_hex(&col), 0.0));");
+        self.line("}");
         self.indent -= 1;
         self.line("}");
         self.line("for __t2 in __text2d_entities {");
@@ -977,9 +1000,9 @@ impl Transpiler {
         self.line("    if let (Some(t2), Some(tf)) = (__world.getComponent(&__t2, Arc::<str>::from(\"Text2d\")).and_then(|c| c.boring_as_any().downcast_ref::<Text2d>().cloned()), __world.getComponent(&__t2, Arc::<str>::from(\"Transform\")).and_then(|c| c.boring_as_any().downcast_ref::<Transform>().cloned())) {");
         self.line("        if !t2.value.is_empty() {");
         self.line("            let col = __world.getComponent(&__t2, Arc::<str>::from(\"TextColor\")).and_then(|c| c.boring_as_any().downcast_ref::<TextColor>().cloned()).map(|tc| tc.color).unwrap_or_else(|| Color::black());");
-        self.line("            let sx = ((fb.width as f32) * 0.5 + tf.translation.x) as isize;");
-        self.line("            let sy = ((fb.height as f32) * 0.5 - tf.translation.y) as isize;");
-        self.line("            fb.drawText(sx, sy, t2.value, &col, 2);");
+        self.line("            let sx = (fw as f64) * 0.5 + (tf.translation.x as f64);");
+        self.line("            let sy = (fh as f64) * 0.5 - (tf.translation.y as f64);");
+        self.line("            __cmds.push(__mk_cmd(\"DrawText\", sx, sy, fw as f64, 14.0, t2.value, __ecs_hex(&col), 0.0));");
         self.line("        }");
         self.line("    }");
         self.line("}");
@@ -988,7 +1011,7 @@ impl Transpiler {
         self.line("if let Some(t) = __world.getComponent(&__te, Arc::<str>::from(\"Text\")).and_then(|c| c.boring_as_any().downcast_ref::<Text>().cloned()) {");
         self.indent += 1;
         self.line("let col = __world.getComponent(&__te, Arc::<str>::from(\"TextColor\")).and_then(|c| c.boring_as_any().downcast_ref::<TextColor>().cloned()).map(|tc| tc.color).unwrap_or_else(|| Color::white());");
-        self.line("let (tx, ty) = __world.getComponent(&__te, Arc::<str>::from(\"Node\")).and_then(|c| c.boring_as_any().downcast_ref::<Node>().cloned()).map(|n| (match n.left { Val::Px(v) => v as isize, _ => 12 }, match n.top { Val::Px(v) => v as isize, _ => 12 })).unwrap_or((12, 12));");
+        self.line("let (tx, ty) = __world.getComponent(&__te, Arc::<str>::from(\"Node\")).and_then(|c| c.boring_as_any().downcast_ref::<Node>().cloned()).map(|n| (match n.left { Val::Px(v) => v as f64, _ => 12.0 }, match n.top { Val::Px(v) => v as f64, _ => 12.0 })).unwrap_or((12.0, 12.0));");
         self.line("let mut __full_text = __text_writer.as_ref().and_then(|w| w.spans.get(&Arc::<str>::from(format!(\"{}:0\", __te.id))).cloned()).unwrap_or_else(|| t.value.clone()).to_string();");
         self.line("if let Some(ch) = __world.getComponent(&__te, Arc::<str>::from(\"Children\")).and_then(|c| c.boring_as_any().downcast_ref::<Children>().cloned()) {");
         self.line("    for (idx, ce) in ch.entities.iter().enumerate() {");
@@ -997,11 +1020,16 @@ impl Transpiler {
         self.line("        if let Some(s) = span_str { __full_text.push_str(&s); }");
         self.line("    }");
         self.line("}");
-        self.line("fb.drawText(tx, ty, Arc::<str>::from(__full_text), &col, 2);");
-        self.indent -= 1;
+        self.line("if !__full_text.is_empty() {");
+        self.line("    __cmds.push(__mk_cmd(\"DrawText\", tx, ty, fw as f64, 14.0, Arc::<str>::from(__full_text), __ecs_hex(&col), 0.0));");
         self.line("}");
         self.indent -= 1;
         self.line("}");
+        self.indent -= 1;
+        self.line("}");
+        self.line("let __r = rasterizeImages(&__cmds, &__bitmaps, fw, fh);");
+        self.line("fb.width = fw; fb.height = fh;");
+        self.line("fb.pixels = __r.pixels.into_iter().map(|p| p as u32).collect();");
         self.line("__world.insertResource(Arc::<str>::from(\"Framebuffer\"), Arc::new(fb) as Arc<dyn Resource>);");
         self.indent -= 1;
         self.line("}");
@@ -1042,12 +1070,36 @@ impl Transpiler {
 
         if self.config.ecs_window {
             self.blank();
+            for chunk in [
+                super::simd_display::DIMENSION_RUNTIME,
+                super::screen_input::INPUT_RUNTIME,
+                super::screen_input::KEY_NAMES_WINIT_028,
+                super::simd_display::SCREEN_RUNTIME,
+            ] {
+                for l in chunk.lines() {
+                    self.line(l);
+                }
+            }
+            self.line("#[allow(dead_code)] fn __boring_redraw_on_demand() -> bool { false }");
+            self.line("fn __ecs_key_from_screen(s: &str) -> String {");
+            self.line("    match s {");
+            self.line("        \" \" => \"Space\".to_string(),");
+            self.line("        \"Left\" => \"ArrowLeft\".to_string(),");
+            self.line("        \"Right\" => \"ArrowRight\".to_string(),");
+            self.line("        \"Up\" => \"ArrowUp\".to_string(),");
+            self.line("        \"Down\" => \"ArrowDown\".to_string(),");
+            self.line("        _ if s.len() == 1 => {");
+            self.line("            let c = s.chars().next().unwrap();");
+            self.line("            if c.is_ascii_lowercase() { format!(\"Key{}\", c.to_ascii_uppercase()) }");
+            self.line("            else if c.is_ascii_digit() { format!(\"Digit{}\", c) }");
+            self.line("            else { s.to_string() }");
+            self.line("        }");
+            self.line("        _ => s.to_string(),");
+            self.line("    }");
+            self.line("}");
+            self.blank();
             self.line("pub fn run_ecs_window(app: &mut App) {");
             self.indent += 1;
-            self.line("use winit::event::{ElementState, Event, KeyboardInput as WinitKeyboardInput, MouseButton as WinitMouseButton, VirtualKeyCode, WindowEvent};");
-            self.line("use winit::event_loop::{ControlFlow, EventLoop};");
-            self.line("use winit::platform::run_return::EventLoopExtRunReturn;");
-            self.line("use std::num::NonZeroU32;");
             self.line(&format!("let __clear_color = {clear_color_expr};"));
             self.line("if app.world.queryEntities(&vec![Arc::<str>::from(\"Window\")], &vec![]).is_empty() {");
             self.line(&format!("    let __we = app.world.spawnEmpty(); app.world.insertComponent(&__we, Arc::<str>::from(\"Window\"), Arc::new(Window {{ title: Arc::<str>::from(\"{}\"), widthPx: {fb_width}.0, heightPx: {fb_height}.0, cursor_pos: None }}) as Arc<dyn Component>);", escape_str(&title)));
@@ -1055,105 +1107,34 @@ impl Transpiler {
             for sys in &startup_systems {
                 emit_sys_call(self, sys);
             }
-            self.line("let mut event_loop = EventLoop::new();");
-            self.line("let window = winit::window::WindowBuilder::new()");
-            self.line(&format!("    .with_title(\"{}\")", escape_str(&title)));
-            self.line(&format!("    .with_inner_size(winit::dpi::PhysicalSize::new({}u32, {}u32))", fb_width.max(1) as u32, fb_height.max(1) as u32));
-            self.line("    .build(&event_loop)");
-            self.line("    .expect(\"failed to create ECS window\");");
-            self.line("let context = unsafe { softbuffer::Context::new(&window) }.expect(\"softbuffer context\");");
-            self.line("let mut surface = unsafe { softbuffer::Surface::new(&context, &window) }.expect(\"softbuffer surface\");");
+            self.line(&format!("let mut screen = Screen::new(Dimension::new({}, {}), \"{}\");", fb_width.max(1), fb_height.max(1), escape_str(&title)));
             self.line("let mut last_frame = std::time::Instant::now();");
-            self.line("let map_key = |vk: VirtualKeyCode| -> Option<&'static str> {");
-            self.line("    match vk {");
-            self.line("        VirtualKeyCode::Left => Some(\"ArrowLeft\"),");
-            self.line("        VirtualKeyCode::Right => Some(\"ArrowRight\"),");
-            self.line("        VirtualKeyCode::Up => Some(\"ArrowUp\"),");
-            self.line("        VirtualKeyCode::Down => Some(\"ArrowDown\"),");
-            self.line("        VirtualKeyCode::Space => Some(\"Space\"),");
-            self.line("        VirtualKeyCode::Escape => Some(\"Escape\"),");
-            self.line("        VirtualKeyCode::Return => Some(\"Enter\"),");
-            self.line("        VirtualKeyCode::W => Some(\"KeyW\"),");
-            self.line("        VirtualKeyCode::A => Some(\"KeyA\"),");
-            self.line("        VirtualKeyCode::S => Some(\"KeyS\"),");
-            self.line("        VirtualKeyCode::D => Some(\"KeyD\"),");
-            self.line("        VirtualKeyCode::P => Some(\"KeyP\"),");
-            self.line("        VirtualKeyCode::B => Some(\"KeyB\"),");
-            self.line("        VirtualKeyCode::C => Some(\"KeyC\"),");
-            self.line("        VirtualKeyCode::E => Some(\"KeyE\"),");
-            self.line("        VirtualKeyCode::F => Some(\"KeyF\"),");
-            self.line("        VirtualKeyCode::G => Some(\"KeyG\"),");
-            self.line("        VirtualKeyCode::H => Some(\"KeyH\"),");
-            self.line("        VirtualKeyCode::I => Some(\"KeyI\"),");
-            self.line("        VirtualKeyCode::J => Some(\"KeyJ\"),");
-            self.line("        VirtualKeyCode::K => Some(\"KeyK\"),");
-            self.line("        VirtualKeyCode::L => Some(\"KeyL\"),");
-            self.line("        VirtualKeyCode::M => Some(\"KeyM\"),");
-            self.line("        VirtualKeyCode::N => Some(\"KeyN\"),");
-            self.line("        VirtualKeyCode::O => Some(\"KeyO\"),");
-            self.line("        VirtualKeyCode::Q => Some(\"KeyQ\"),");
-            self.line("        VirtualKeyCode::R => Some(\"KeyR\"),");
-            self.line("        VirtualKeyCode::T => Some(\"KeyT\"),");
-            self.line("        VirtualKeyCode::U => Some(\"KeyU\"),");
-            self.line("        VirtualKeyCode::V => Some(\"KeyV\"),");
-            self.line("        VirtualKeyCode::X => Some(\"KeyX\"),");
-            self.line("        VirtualKeyCode::Y => Some(\"KeyY\"),");
-            self.line("        VirtualKeyCode::Z => Some(\"KeyZ\"),");
-            self.line("        VirtualKeyCode::Key0 => Some(\"Digit0\"),");
-            self.line("        VirtualKeyCode::Key1 => Some(\"Digit1\"),");
-            self.line("        VirtualKeyCode::Key2 => Some(\"Digit2\"),");
-            self.line("        VirtualKeyCode::Key3 => Some(\"Digit3\"),");
-            self.line("        VirtualKeyCode::Key4 => Some(\"Digit4\"),");
-            self.line("        VirtualKeyCode::Key5 => Some(\"Digit5\"),");
-            self.line("        VirtualKeyCode::Key6 => Some(\"Digit6\"),");
-            self.line("        VirtualKeyCode::Key7 => Some(\"Digit7\"),");
-            self.line("        VirtualKeyCode::Key8 => Some(\"Digit8\"),");
-            self.line("        VirtualKeyCode::Key9 => Some(\"Digit9\"),");
-            self.line("        VirtualKeyCode::Back => Some(\"Backspace\"),");
-            self.line("        VirtualKeyCode::Tab => Some(\"Tab\"),");
-            self.line("        _ => None,");
-            self.line("    }");
-            self.line("};");
-            self.line("event_loop.run_return(|event, _, flow| {");
+            self.line("while !screen.closed {");
             self.indent += 1;
-            self.line("*flow = ControlFlow::Poll;");
-            self.line("match event {");
-            self.indent += 1;
-            self.line("Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => { *flow = ControlFlow::Exit; }");
-            self.line("Event::WindowEvent { event: WindowEvent::KeyboardInput { input: WinitKeyboardInput { virtual_keycode: Some(vk), state, .. }, .. }, .. } => {");
-            self.indent += 1;
-            self.line("if let Some(kname) = map_key(vk) {");
+            self.line("if !screen.key_events.is_empty() || !screen.key_up_events.is_empty() {");
             self.line("    if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
             self.line("        if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput<KeyCode>>().cloned() {");
-            self.line("            match state { ElementState::Pressed => inp.pressKey(Arc::<str>::from(kname)), ElementState::Released => inp.releaseKey(Arc::<str>::from(kname)) }");
+            self.line("            for k in &screen.key_events { inp.pressKey(Arc::<str>::from(__ecs_key_from_screen(k.as_ref()))); }");
+            self.line("            for k in &screen.key_up_events { inp.releaseKey(Arc::<str>::from(__ecs_key_from_screen(k.as_ref()))); }");
             self.line("            app.world.insertResource(Arc::<str>::from(\"ButtonInput\"), Arc::new(inp) as Arc<dyn Resource>);");
             self.line("        }");
             self.line("    }");
             self.line("}");
-            self.indent -= 1;
-            self.line("}");
-            self.line("Event::WindowEvent { event: WindowEvent::MouseInput { state, button, .. }, .. } => {");
-            self.line("    let mb = match button { WinitMouseButton::Left => Some(\"Left\"), WinitMouseButton::Right => Some(\"Right\"), WinitMouseButton::Middle => Some(\"Middle\"), _ => None };");
-            self.line("    if let Some(mname) = mb {");
-            self.line("        if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput<MouseButton>\")) {");
-            self.line("            if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput<MouseButton>>().cloned() {");
-            self.line("                match state { ElementState::Pressed => inp.pressKey(Arc::<str>::from(mname)), ElementState::Released => inp.releaseKey(Arc::<str>::from(mname)) }");
-            self.line("                app.world.insertResource(Arc::<str>::from(\"ButtonInput<MouseButton>\"), Arc::new(inp) as Arc<dyn Resource>);");
-            self.line("            }");
+            self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput<MouseButton>\")) {");
+            self.line("    if let Some(mut inp) = res.boring_as_any().downcast_ref::<ButtonInput<MouseButton>>().cloned() {");
+            self.line("        for (s_name, b_name) in [(\"left\", \"Left\"), (\"right\", \"Right\"), (\"middle\", \"Middle\")] {");
+            self.line("            if screen.mouse_pressed(s_name) { inp.pressKey(Arc::<str>::from(b_name)); }");
+            self.line("            if screen.mouse_released(s_name) { inp.releaseKey(Arc::<str>::from(b_name)); }");
             self.line("        }");
+            self.line("        app.world.insertResource(Arc::<str>::from(\"ButtonInput<MouseButton>\"), Arc::new(inp) as Arc<dyn Resource>);");
             self.line("    }");
             self.line("}");
-            self.line("Event::WindowEvent { event: WindowEvent::CursorMoved { position, .. }, .. } => {");
-            self.line("    for __we in app.world.queryEntities(&vec![Arc::<str>::from(\"Window\")], &vec![]) {");
-            self.line("        if let Some(mut win) = app.world.getComponent(&__we, Arc::<str>::from(\"Window\")).and_then(|c| c.boring_as_any().downcast_ref::<Window>().cloned()) {");
-            self.line("            win.cursor_pos = Some(Vec2::new(position.x as f32, position.y as f32));");
-            self.line("            app.world.insertComponent(&__we, Arc::<str>::from(\"Window\"), Arc::new(win) as Arc<dyn Component>);");
-            self.line("        }");
+            self.line("for __we in app.world.queryEntities(&vec![Arc::<str>::from(\"Window\")], &vec![]) {");
+            self.line("    if let Some(mut win) = app.world.getComponent(&__we, Arc::<str>::from(\"Window\")).and_then(|c| c.boring_as_any().downcast_ref::<Window>().cloned()) {");
+            self.line("        win.cursor_pos = Some(Vec2::new(screen.mouse.x as f32, screen.mouse.y as f32));");
+            self.line("        app.world.insertComponent(&__we, Arc::<str>::from(\"Window\"), Arc::new(win) as Arc<dyn Component>);");
             self.line("    }");
             self.line("}");
-            self.line("Event::MainEventsCleared => { window.request_redraw(); }");
-            self.line("Event::RedrawRequested(_) => {");
-            self.indent += 1;
             self.line("let now = std::time::Instant::now();");
             self.line("let dt = now.duration_since(last_frame).as_secs_f64().min(0.1);");
             self.line("last_frame = now;");
@@ -1175,15 +1156,7 @@ impl Transpiler {
             self.line("render_ecs_2d(&mut app.world, &__clear_color);");
             self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"Framebuffer\")) {");
             self.line("    if let Some(fb) = res.boring_as_any().downcast_ref::<Framebuffer>() {");
-            self.line("        let w = fb.width.max(1) as u32; let h = fb.height.max(1) as u32;");
-            self.line("        if let (Some(nw), Some(nh)) = (NonZeroU32::new(w), NonZeroU32::new(h)) {");
-            self.line("            let _ = surface.resize(nw, nh);");
-            self.line("            if let Ok(mut buf) = surface.buffer_mut() {");
-            self.line("                let n = buf.len().min(fb.pixels.len());");
-            self.line("                buf[..n].copy_from_slice(&fb.pixels[..n]);");
-            self.line("                let _ = buf.present();");
-            self.line("            }");
-            self.line("        }");
+            self.line("        screen.present(&fb.pixels);");
             self.line("    }");
             self.line("}");
             self.line("if let Some(res) = app.world.getResource(Arc::<str>::from(\"ButtonInput\")) {");
@@ -1201,11 +1174,6 @@ impl Transpiler {
             self.line("app.world.advanceTick();");
             self.indent -= 1;
             self.line("}");
-            self.line("_ => {}");
-            self.indent -= 1;
-            self.line("}");
-            self.indent -= 1;
-            self.line("});");
             self.indent -= 1;
             self.line("}");
         }

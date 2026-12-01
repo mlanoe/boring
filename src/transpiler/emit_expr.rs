@@ -6712,10 +6712,7 @@ impl Transpiler {
             // `Default::default()`.
             if has_default_rest {
                 fields.push("..Default::default()".to_string());
-            } else if self.config.ecs_backend == EcsBackend::Boring
-                && name.contains('<')
-                && matches!(name.split('<').next().unwrap_or(name), "Handle" | "Assets" | "ButtonInput" | "MessageReader")
-            {
+            } else if self.phantom_structs.contains(name.split('<').next().unwrap_or(name).trim_end_matches("::")) {
                 fields.push("_phantom: std::marker::PhantomData".to_string());
             }
             if self.config.ecs_backend == EcsBackend::Boring && name == "TextRef" {

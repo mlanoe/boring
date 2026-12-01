@@ -8289,6 +8289,7 @@ impl Transpiler {
             ecs_context_resource_types: self.ecs_context_resource_types.clone(),
             ecs_context_mut_resource_types: self.ecs_context_mut_resource_types.clone(),
             ecs_component_types: self.ecs_component_types.clone(),
+            phantom_structs: self.phantom_structs.clone(),
             component_requires: self.component_requires.clone(),
             current_fn_name: self.current_fn_name.clone(),
             deep_scanned_programs: self.deep_scanned_programs.clone(),

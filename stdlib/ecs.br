@@ -18,6 +18,7 @@
 # `ecs = "boring"` / `--ecs boring` is selected.
 
 use boring.ecs_world.*
+use boring.render.*
 
 # â”€â”€ Core Marker Traits â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -944,6 +945,21 @@ pub struct Framebuffer as Resource:
                             pixels[dy * width + dx] = p as uint32
                     sx += 1
             sy += 1
+
+    # Rasterizes a `boring.render` display list at full framebuffer size and composites non-transparent
+    # pixels onto the framebuffer.
+    def void drawCommands([Command] list):
+        self.ensureSize()
+        let r = rasterize(list, width, height)
+        self.blit(0, 0, r.width, r.height, r.pixels)
+
+    # Rasterizes a `boring.render` display list into a `w` x `h` region and blits it at (`x`, `y`).
+    def void drawCommandsAt(int x, int y, int w, int h, [Command] list):
+        self.ensureSize()
+        if w <= 0 or h <= 0:
+            return
+        let r = rasterize(list, w, h)
+        self.blit(x, y, r.width, r.height, r.pixels)
 
     req [int] glyph5x7(string ch):
         match ch:
