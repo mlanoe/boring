@@ -1036,6 +1036,8 @@ struct __BoringVkBatch {
     ctx: std::sync::Arc<__BoringVkCtx>,
     cmd: vk::CommandBuffer,
     n: usize,
+    needs_barrier: bool,
+    staging_keepalive: Vec<__BoringVkStaging>,
     prof_entries: Vec<(&'static str, u32)>,
 }
 
@@ -1634,8 +1636,55 @@ fn __boring_vk_commit() {
     if let Some(b) = batch {
         unsafe { b.ctx.device.end_command_buffer(b.cmd).expect("end_command_buffer"); }
         __boring_vk_submit_and_wait(&b.ctx, b.cmd);
+        for s in b.staging_keepalive {
+            __boring_vk_put_staging(s);
+        }
         __boring_vk_report_prof(&b.ctx, &b.prof_entries);
     }
+}
+
+fn __boring_vk_get_or_init_batch<'a>(
+    slot: &'a mut Option<__BoringVkBatch>,
+    ctx: &std::sync::Arc<__BoringVkCtx>,
+) -> &'a mut __BoringVkBatch {
+    slot.get_or_insert_with(|| {
+        let cmd = __boring_vk_alloc_cmd(ctx);
+        if let Some(pool) = ctx.prof_query_pool {
+            unsafe { ctx.device.cmd_reset_query_pool(cmd, pool, 0, ctx.prof_cap); }
+        }
+        __BoringVkBatch {
+            ctx: std::sync::Arc::clone(ctx),
+            cmd,
+            n: 0,
+            needs_barrier: false,
+            staging_keepalive: Vec::new(),
+            prof_entries: Vec::new(),
+        }
+    })
+}
+
+fn __boring_vk_batch_barrier(ctx: &std::sync::Arc<__BoringVkCtx>, batch: &mut __BoringVkBatch) {
+    if !batch.needs_barrier { return; }
+    unsafe {
+        let barrier = vk::MemoryBarrier::default()
+            .src_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(
+                vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::SHADER_WRITE
+                    | vk::AccessFlags::TRANSFER_READ
+                    | vk::AccessFlags::TRANSFER_WRITE,
+            );
+        ctx.device.cmd_pipeline_barrier(
+            batch.cmd,
+            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER,
+            vk::DependencyFlags::empty(),
+            &[barrier],
+            &[],
+            &[],
+        );
+    }
+    batch.needs_barrier = false;
 }
 
 fn set_gpu_batch_limit(limit: isize) {
@@ -1680,33 +1729,9 @@ fn __boring_vk_record_dispatch(
     }
     let need_commit = __BORING_VK_BATCH.with(|b| {
         let mut slot = b.borrow_mut();
-        let batch = slot.get_or_insert_with(|| {
-            let cmd = __boring_vk_alloc_cmd(ctx);
-            if let Some(pool) = ctx.prof_query_pool {
-                unsafe { ctx.device.cmd_reset_query_pool(cmd, pool, 0, ctx.prof_cap); }
-            }
-            __BoringVkBatch {
-                ctx: std::sync::Arc::clone(ctx),
-                cmd,
-                n: 0,
-                prof_entries: Vec::new(),
-            }
-        });
+        let batch = __boring_vk_get_or_init_batch(&mut slot, ctx);
+        __boring_vk_batch_barrier(ctx, batch);
         unsafe {
-            if batch.n > 0 {
-                let barrier = vk::MemoryBarrier::default()
-                    .src_access_mask(vk::AccessFlags::SHADER_WRITE)
-                    .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
-                ctx.device.cmd_pipeline_barrier(
-                    batch.cmd,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::DependencyFlags::empty(),
-                    &[barrier],
-                    &[],
-                    &[],
-                );
-            }
             let prof_q0 = ctx.prof_query_pool.and_then(|pool| {
                 let q0 = (batch.prof_entries.len() as u32) * 2;
                 if q0 + 2 <= ctx.prof_cap {
@@ -1728,6 +1753,7 @@ fn __boring_vk_record_dispatch(
             }
         }
         batch.n += 1;
+        batch.needs_barrier = true;
         batch.n >= limit
     });
     if need_commit {
@@ -1764,21 +1790,40 @@ fn __boring_gpu_copy_h2d(
     src: &[u8],
     dst: &__BoringVkBuf,
 ) {
-    __boring_vk_commit();
     let size = src.len() as u64;
     if size == 0 { return; }
     let staging = __boring_vk_get_staging(ctx, size);
     unsafe {
         std::ptr::copy_nonoverlapping(src.as_ptr(), staging.ptr, src.len());
     }
-    let cmd = __boring_vk_alloc_cmd(ctx);
-    unsafe {
-        let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
-        ctx.device.cmd_copy_buffer(cmd, staging.buffer, dst.buffer, &[region]);
-        ctx.device.end_command_buffer(cmd).expect("end_command_buffer");
+    let limit = __BORING_VK_BATCH_LIMIT.with(|l| l.get());
+    if limit <= 1 {
+        __boring_vk_commit();
+        let cmd = __boring_vk_alloc_cmd(ctx);
+        unsafe {
+            let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
+            ctx.device.cmd_copy_buffer(cmd, staging.buffer, dst.buffer, &[region]);
+            ctx.device.end_command_buffer(cmd).expect("end_command_buffer");
+        }
+        __boring_vk_submit_and_wait(ctx, cmd);
+        __boring_vk_put_staging(staging);
+        return;
     }
-    __boring_vk_submit_and_wait(ctx, cmd);
-    __boring_vk_put_staging(staging);
+    let need_commit = __BORING_VK_BATCH.with(|b| {
+        let mut slot = b.borrow_mut();
+        let batch = __boring_vk_get_or_init_batch(&mut slot, ctx);
+        __boring_vk_batch_barrier(ctx, batch);
+        unsafe {
+            let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
+            ctx.device.cmd_copy_buffer(batch.cmd, staging.buffer, dst.buffer, &[region]);
+        }
+        batch.needs_barrier = true;
+        batch.staging_keepalive.push(staging);
+        batch.staging_keepalive.len() >= 64
+    });
+    if need_commit {
+        __boring_vk_commit();
+    }
 }
 
 fn __boring_gpu_copy_d2d(
@@ -1786,16 +1831,30 @@ fn __boring_gpu_copy_d2d(
     _queue: &std::sync::Arc<__BoringVkCtx>,
     src: &__BoringVkBuf,
 ) -> std::sync::Arc<__BoringVkBuf> {
-    __boring_vk_commit();
     let size = src.size();
     let dst = __boring_vk_alloc_buf(ctx, size);
-    let cmd = __boring_vk_alloc_cmd(ctx);
-    unsafe {
-        let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
-        ctx.device.cmd_copy_buffer(cmd, src.buffer, dst.buffer, &[region]);
-        ctx.device.end_command_buffer(cmd).expect("end_command_buffer");
+    let limit = __BORING_VK_BATCH_LIMIT.with(|l| l.get());
+    if limit <= 1 {
+        __boring_vk_commit();
+        let cmd = __boring_vk_alloc_cmd(ctx);
+        unsafe {
+            let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
+            ctx.device.cmd_copy_buffer(cmd, src.buffer, dst.buffer, &[region]);
+            ctx.device.end_command_buffer(cmd).expect("end_command_buffer");
+        }
+        __boring_vk_submit_and_wait(ctx, cmd);
+        return dst;
     }
-    __boring_vk_submit_and_wait(ctx, cmd);
+    __BORING_VK_BATCH.with(|b| {
+        let mut slot = b.borrow_mut();
+        let batch = __boring_vk_get_or_init_batch(&mut slot, ctx);
+        __boring_vk_batch_barrier(ctx, batch);
+        unsafe {
+            let region = vk::BufferCopy::default().src_offset(0).dst_offset(0).size(size);
+            ctx.device.cmd_copy_buffer(batch.cmd, src.buffer, dst.buffer, &[region]);
+        }
+        batch.needs_barrier = true;
+    });
     dst
 }
 "#;
