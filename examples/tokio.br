@@ -4,11 +4,11 @@ struct User as Debug, Clone:
     string email
 
 enum AppError:
-    @error "Timeout lors de la récupération des données"
+    @error "Timeout lors de la rÃ©cupÃ©ration des donnÃ©es"
     TimeoutError
-    @error "Erreur réseau: {0}"
+    @error "Erreur rÃ©seau: {0}"
     NetworkError(string)
-    @error "Données invalides"
+    @error "DonnÃ©es invalides"
     InvalidData
 
 task def [User] read_users_from_file_blocking(string path) throws:
@@ -27,16 +27,16 @@ task def User process_user(User user):
     User(id = user.id, name = user.name.upper(), email = user.email)
 
 task def void main():
-    info "🚀 Démarrage de l'application Tokio"
+    info "ðŸš€ DÃ©marrage de l'application Tokio"
 
     let url = "https://jsonplaceholder.typicode.com/users"
 
-    # Lance les deux sources en parallèle
+    # Lance les deux sources en parallÃ¨le
     let h_file = task read_users_from_file_blocking("users.json")
     let h_api  = task fetch_users_from_api(url)
 
-    # Collecte séquentielle — les fetches ont tourné en parallèle
-    var mut [User]'actor'task all_users = []
+    # Collecte sÃ©quentielle â€” les fetches ont tournÃ© en parallÃ¨le
+    mut [User]'actor'task all_users = []
     try:
         all_users.append(h_file.value)
         info "Fichier lu: {all_users.length} utilisateurs"
@@ -57,17 +57,17 @@ task def void main():
             try:
                 user_sender.send(user)
             catch:
-                warn "Échec de l'envoi d'un utilisateur dans le canal"
+                warn "Ã‰chec de l'envoi d'un utilisateur dans le canal"
         drop(user_sender)
 
     # Consommateur : traite chaque utilisateur avec un timeout
-    # 'actor est nécessaire ici car processed est modifié depuis une task
+    # 'actor est nÃ©cessaire ici car processed est modifiÃ© depuis une task
     mut [User]'actor processed = []
     let h_proc = task:
         for user in user_receiver:
             try:
                 let p = timeout(Duration.fromSecs(1)): process_user(user)
-                info "✓ {p.name}"
+                info "âœ“ {p.name}"
                 processed.push(p)
             catch:
                 warn "Timeout ou erreur lors du traitement de {user.name}"
@@ -75,4 +75,4 @@ task def void main():
     h_send.wait
     h_proc.wait
 
-    info "✅ {len(processed)} utilisateurs traités"
+    info "âœ… {len(processed)} utilisateurs traitÃ©s"

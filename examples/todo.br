@@ -36,7 +36,7 @@ trait AsyncTaskManager:
     task req save_to_file(str& path) throws io.Error
     task load_from_file(str& path) throws io.Error
 struct TodoList as AsyncTaskManager, Debug:
-    var mut [mut Task] tasks = []
+    mut [mut Task] tasks = []
     var uint next_id = 0
 
     task uint add_task(string description):
@@ -45,7 +45,7 @@ struct TodoList as AsyncTaskManager, Debug:
             Duration.fromMillis(100),
             task wait(Duration.fromMillis(100))
         ) else:
-            print "Timeout lors de l'ajout de la tâche"
+            print "Timeout lors de l'ajout de la tÃ¢che"
 
         let id = self.next_id
         self.tasks.push(Task(
@@ -65,7 +65,7 @@ struct TodoList as AsyncTaskManager, Debug:
             Duration.fromMillis(200),
             task wait(Duration.fromMillis(150))
         ) else:
-            throw "Timeout lors de la complétion de la tâche"
+            throw "Timeout lors de la complÃ©tion de la tÃ¢che"
             
        
         if let index = self.tasks.indexOf((t): t.id == id):
@@ -101,9 +101,9 @@ struct TodoList as AsyncTaskManager, Debug:
                 if id >= self.next_id:
                     self.next_id = id + 1
 
-# --- Fonction pour afficher une tâche ---
+# --- Fonction pour afficher une tÃ¢che ---
 req print_task(Task& t):
-    let mark = if t.completed: "✓" else " "
+    let mark = if t.completed: "âœ“" else " "
     print "[{mark}] {t.id} - {t.description}"
 
 # --- Fonction pour afficher le menu ---
@@ -121,7 +121,7 @@ req print_menu():
     print "10. Print metrics"
     print "11. Exit"
 
-# --- Ajoute des tâches en parallèle avec un sémaphore ---
+# --- Ajoute des tÃ¢ches en parallÃ¨le avec un sÃ©maphore ---
 task void add_tasks_in_parallel_with_semaphore(
     mut TodoList'actor'task todo_list,
     Metrics'shared metrics,
@@ -142,7 +142,7 @@ task void add_tasks_in_parallel_with_semaphore(
     for future in futures:
         future.wait
 
-# --- Complète des tâches en parallèle avec des canaux ---
+# --- ComplÃ¨te des tÃ¢ches en parallÃ¨le avec des canaux ---
 task void complete_tasks_with_channels(
     mut TodoList'actor'task todo_list,
     Metrics'shared metrics
@@ -173,7 +173,7 @@ task void complete_tasks_with_channels(
         future.wait
  
 
-# --- Ajoute des tâches avec timeout et annulation ---
+# --- Ajoute des tÃ¢ches avec timeout et annulation ---
 task void add_tasks_with_timeout_and_cancellation(
     TodoList'actor'task todo_list,
     Metrics'shared metrics
@@ -203,7 +203,7 @@ task void add_tasks_with_timeout_and_cancellation(
     for future in futures:
         future.wait
 
-# --- Exemple de gestion d'erreurs groupées ---
+# --- Exemple de gestion d'erreurs groupÃ©es ---
 task void add_and_complete_tasks(
     TodoList'actor'task todo_list,
     Metrics'shared metrics,
@@ -224,7 +224,7 @@ task def void main():
     let metrics'shared = Metrics()
     let file_path = "tasks.txt"
 
-    # Charger les tâches depuis un fichier
+    # Charger les tÃ¢ches depuis un fichier
     do:
         _ = todo_list.load_from_file(file_path)
 

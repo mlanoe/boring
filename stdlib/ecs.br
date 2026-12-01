@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Mickaël LANOË
+# Copyright (C) 2026 MickaÃ«l LANOÃ‹
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # This file is part of Boring.
@@ -9,7 +9,7 @@
 #
 # See the LICENSE file at the project root for the full text.
 
-# Boring standard library — boring.ecs
+# Boring standard library â€” boring.ecs
 #
 # In-house ECS implementation written in pure Boring, usable both directly
 # via `use boring.ecs.*` and as the runtime backing for Boring's native ECS
@@ -19,12 +19,12 @@
 
 use boring.ecs_world.*
 
-# ── Core Marker Traits ────────────────────────────────────────────────────────
+# â”€â”€ Core Marker Traits â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub struct On<E>:
     pub E event
 
-# ── Math & Game Stub Types (for headless simulation) ──────────────────────────
+# â”€â”€ Math & Game Stub Types (for headless simulation) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub struct Vec2:
     pub var float32 x = 0.0
@@ -122,12 +122,12 @@ pub struct Color:
     req Color with_alpha(float32 alpha):
         Color(r = r, g = g, b = b, a = alpha)
 
-# Headless stand-in for Bevy's `Quat` — just enough for a 2D game's Z-axis
+# Headless stand-in for Bevy's `Quat` â€” just enough for a 2D game's Z-axis
 # sprite rotation (`Transform.rotation = Quat.from_rotation_z(radians)`,
 # the only rotation construction a 2D-only project needs); a real 3D quaternion
 # (arbitrary-axis rotation/composition) is out of scope for this 2D-only
 # software backend, same as the rest of the 3D API surface (`Mesh3d`,
-# `StandardMaterial`, etc.) — see docs/ecs.md's "ECS Backends" section.
+# `StandardMaterial`, etc.) â€” see docs/ecs.md's "ECS Backends" section.
 pub struct Quat:
     pub var float32 x = 0.0
     pub var float32 y = 0.0
@@ -331,7 +331,7 @@ pub struct Window as Component:
     req Vec2? cursor_position():
         cursor_pos
 
-# ── Ambient Resources: Time & ButtonInput ─────────────────────────────────────
+# â”€â”€ Ambient Resources: Time & ButtonInput â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub struct Time as Resource:
     pub var float delta = 0.016
@@ -472,12 +472,12 @@ pub enum MouseButton:
 
 # Generic over the device's own button-identity type (`KeyCode` for the ambient
 # keyboard resource every `input.*` call resolves to, `MouseButton` for a
-# separately-injected mouse resource — real Bevy keeps these as two distinct
+# separately-injected mouse resource â€” real Bevy keeps these as two distinct
 # resources too, `ButtonInput<KeyCode>`/`ButtonInput<MouseButton>`). `<T as
 # Debug>` (docs/book.md's "Qualifier parameters" chapter documents struct type
 # parameters in general; this is the plain-trait-bound form of that same
 # `<T as Trait>` where-clause syntax, parsed in `parser/mod.rs`'s
-# `parse_type_params`) bounds `T` so `{key:?}` below type-checks — every
+# `parse_type_params`) bounds `T` so `{key:?}` below type-checks â€” every
 # Boring-declared enum/struct gets `#[derive(Debug)]` by default, so this
 # works for any T without T needing a method of its own. `held`/
 # `just_pressed`/`just_released` stay string-keyed regardless of T: a real
@@ -488,9 +488,9 @@ pub enum MouseButton:
 # `MouseButton`) produces exactly its own name (`"KeyW"`, `"ArrowLeft"`),
 # matching those hardcoded strings exactly.
 pub struct ButtonInput<T as Debug> as Resource:
-    var mut {string} held = {}
-    var mut {string} just_pressed = {}
-    var mut {string} just_released = {}
+    mut {string} held = {}
+    mut {string} just_pressed = {}
+    mut {string} just_released = {}
 
     req bool pressedKey(string key):
         held.contains(key)
@@ -553,7 +553,7 @@ pub struct ButtonInput<T as Debug> as Resource:
         just_released.clear()
 
     # Real Bevy's own `get_pressed()`/`get_just_pressed()` return an iterator
-    # of the actual `T` values — callers here only ever check `.len()` (real
+    # of the actual `T` values â€” callers here only ever check `.len()` (real
     # usage: `keyboard.get_pressed().len() > 0`), never the held identities
     # themselves, so the already-string-keyed `held`/`just_pressed` sets
     # stand in directly; `.len()` passes through to the real `HashSet::len()`.
@@ -575,7 +575,7 @@ pub enum ButtonState:
     Released
 
 # Headless stand-in for Bevy's own raw keyboard event (`bevy_input::keyboard::
-# KeyboardInput`) — real per-keypress-event data (as opposed to `ButtonInput`'s
+# KeyboardInput`) â€” real per-keypress-event data (as opposed to `ButtonInput`'s
 # own per-frame held/just-pressed/just-released *state*), needed for text
 # capture (an on-screen "ask" prompt typing real characters, not just polling
 # individual `KeyCode`s). `text` mirrors real Bevy's `Key::Character`-derived,
@@ -588,14 +588,14 @@ pub struct KeyboardInput as Event:
 # Headless stand-in for Bevy's `MessageReader<E>` (nee `EventReader<E>`): no
 # real windowed keyboard-event queue exists yet under `--ecs boring` (the
 # ambient `ButtonInput` state above is populated directly from winit's own
-# per-key press/release, never as a `KeyboardInput` *event* stream) — `read()`
+# per-key press/release, never as a `KeyboardInput` *event* stream) â€” `read()`
 # always yields nothing, so a system reading one compiles and runs (just
 # never actually sees a keystroke) rather than failing to build at all. Real
 # per-keystroke text capture is a separate, larger follow-up alongside real
-# audio playback and image/texture rendering — see this file's own "Headless
+# audio playback and image/texture rendering â€” see this file's own "Headless
 # ... Stubs" section comments for the others.
 pub struct MessageReader<T> as Resource:
-    pub var mut [T] events = []
+    pub mut [T] events = []
 
     req [T] read():
         events
@@ -606,7 +606,7 @@ pub struct MessageReader<T> as Resource:
     def void clear():
         events.clear()
 
-# ── Headless Asset, Mesh, Audio, and UI Stubs ─────────────────────────────────
+# â”€â”€ Headless Asset, Mesh, Audio, and UI Stubs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub struct Handle<T>:
     pub int id = 0
@@ -749,7 +749,7 @@ pub struct TextRef:
     pub var string pointee = ""
 
 pub struct TextUiWriter as Resource:
-    pub var mut {string = string} spans = {=}
+    pub mut {string = string} spans = {=}
 
     def TextRef text(Entity e, int index):
         TextRef(pointee = "")
@@ -759,12 +759,12 @@ pub struct TextUiWriter as Resource:
         spans.insert(key, val)
 
 pub struct Children as Component:
-    pub var mut [Entity] entities = []
+    pub mut [Entity] entities = []
 
 pub struct ChildOf as Component:
     pub Entity parent = Entity(id = 0, generation = 0)
 
-# World-space text (as opposed to `Text`/screen-space UI text above) — a plain
+# World-space text (as opposed to `Text`/screen-space UI text above) â€” a plain
 # `Component`, matching real Bevy's `Text2d` shape closely enough for a
 # headless/2D-only project (no font-metrics-driven layout here).
 @require(Transform, Visibility)
@@ -775,7 +775,7 @@ pub struct Text2d as Component:
         Text2d(value = s)
 
 # Sprite/`Text2d` anchor point, real Bevy's `bevy_sprite::Anchor` (a thin
-# `Vec2` wrapper: (0,0) = center, (0,-1) = top edge, etc.) — headless stand-in,
+# `Vec2` wrapper: (0,0) = center, (0,-1) = top edge, etc.) â€” headless stand-in,
 # no effect on the 2D software renderer yet (flat-color rects only, see
 # `Sprite`'s own doc comment).
 pub struct Anchor as Component:
@@ -784,9 +784,9 @@ pub struct Anchor as Component:
     type req Anchor new(Vec2 v):
         Anchor(value = v)
 
-# ── Headless Audio Config Stubs (no real playback — see AudioPlayer above) ───
+# â”€â”€ Headless Audio Config Stubs (no real playback â€” see AudioPlayer above) â”€â”€â”€
 
-# Real Bevy's own `Volume` is an enum (`Linear(f32)`/`Decibels(f32)`) — only
+# Real Bevy's own `Volume` is an enum (`Linear(f32)`/`Decibels(f32)`) â€” only
 # `Linear` is stubbed (the one real Scratch sound-volume math actually needs,
 # `sound_setvolumeto`'s own `0..100` scale mapped straight to `0.0..1.0`).
 pub enum Volume:
@@ -824,7 +824,7 @@ pub struct SpatialListener as Component:
     type req SpatialListener new(float32 gap):
         SpatialListener(gap = gap)
 
-# ── Headless Render-Asset Config Stubs (no real GPU upload — see Image above) ─
+# â”€â”€ Headless Render-Asset Config Stubs (no real GPU upload â€” see Image above) â”€
 
 pub struct Extent3d:
     pub var uint32 width = 0
@@ -846,12 +846,12 @@ pub struct RenderAssetUsages:
     type req RenderAssetUsages default():
         RenderAssetUsages(bits = 0)
 
-# ── 2D Software Framebuffer (pure Boring) ─────────────────────────────────────
+# â”€â”€ 2D Software Framebuffer (pure Boring) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub struct Framebuffer as Resource:
     pub var int width = 800
     pub var int height = 600
-    pub var mut [uint32] pixels = []
+    pub mut [uint32] pixels = []
 
     req uint32 packColor(Color c):
         let r = ((c.r * 255.0).clamp(0.0, 255.0) as uint32)
@@ -1023,9 +1023,9 @@ pub struct Framebuffer as Resource:
                 ry += 1
             cx += 6 * s
 
-# ── ECS World ─────────────────────────────────────────────────────────────────
+# â”€â”€ ECS World â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-# ── Deferred Commands ─────────────────────────────────────────────────────────
+# â”€â”€ Deferred Commands â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub struct PendingInsert:
     pub Entity entity
@@ -1037,9 +1037,9 @@ pub struct PendingRemove:
     pub string type_name
 
 pub struct Commands:
-    var mut [Entity] pending_despawns = []
-    var mut [PendingInsert] pending_inserts = []
-    var mut [PendingRemove] pending_removes = []
+    mut [Entity] pending_despawns = []
+    mut [PendingInsert] pending_inserts = []
+    mut [PendingRemove] pending_removes = []
 
     pub def void despawn(Entity e):
         pending_despawns.push(e)
@@ -1061,7 +1061,7 @@ pub struct Commands:
         pending_removes = []
         pending_despawns = []
 
-# ── Schedule & App ────────────────────────────────────────────────────────────
+# â”€â”€ Schedule & App â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 pub enum Schedule:
     Startup

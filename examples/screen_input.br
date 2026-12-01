@@ -1,15 +1,15 @@
-# Screen input demo — screen.mouse and screen.key_pressed().
+# Screen input demo â€” screen.mouse and screen.key_pressed().
 # A bright disc follows the mouse. Hold the left button to leave a trail,
 # right button to erase it, middle button to fill the screen.
 #
-# Keys: C — clear (fires once per press via key_pressed)   Escape — quit
+# Keys: C â€” clear (fires once per press via key_pressed)   Escape â€” quit
 #
 # Run: boring build examples/screen_input.br --target simd   (or metal / cuda / rocm)
 #      cd examples/screen_input_simd && cargo run --release
 
 let width  = 640
 let height = 480
-let screen = Screen(Dimension(width, height), title = "Screen input — boring")
+let screen = Screen(Dimension(width, height), title = "Screen input â€” boring")
 
 kernel Paint:
     mut [uint]'surface pixels
@@ -42,7 +42,7 @@ kernel Paint:
             elif inside and mode == 2:
                 pixels[i] = 0xFF101010
 
-var mut paint = Paint(Dimension(width, height))
+mut paint = Paint(Dimension(width, height))
 
 kernel:
     loop:

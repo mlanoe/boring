@@ -1,10 +1,10 @@
-# Boring standard library — boring.render
+# Boring standard library â€” boring.render
 #
 # Backend-neutral 2D display list (Command, Bitmap, GlyphAtlas), the fixture bitmap font and the CPU reference
 # rasterizer. Shared by boring-ui (scene -> pixels) and by the ECS software framebuffer (boring.ecs).
 # Moved here from boring-ui/render (display_list.br, raster_font.br, raster.br) so both runtimes use one renderer.
 
-# ════ display_list.br ════
+# â•â•â•â• display_list.br â•â•â•â•
 # boring-ui display list vocabulary: the `Command` a scene emits (scene.br) and a renderer consumes
 # (raster.br, raster_gpu.br). Kept apart from scene.br, which needs the whole view machinery, so a renderer
 # can be built for the kernel targets without pulling it in.
@@ -62,12 +62,12 @@ pub let int maxImagePixels = 16777216
 # upward). Nothing is packed in 2D: a mask is contiguous, so a sample is `alpha[offset + row * width + col]`.
 # The host (the text engine) renders each glyph once at its size and adds it with `addGlyph`.
 pub struct GlyphAtlas:
-    pub var mut [int] width = []
-    pub var mut [int] height = []
-    pub var mut [int] left = []
-    pub var mut [int] top = []
-    pub var mut [int] offset = []
-    pub var mut [uint8] alpha = []
+    pub mut [int] width = []
+    pub mut [int] height = []
+    pub mut [int] left = []
+    pub mut [int] top = []
+    pub mut [int] offset = []
+    pub mut [uint8] alpha = []
 
     # Appends a glyph mask (`w` * `h` bytes) and returns its index.
     def int addGlyph(int w, int h, int l, int t, [uint8] mask):
@@ -80,7 +80,7 @@ pub struct GlyphAtlas:
             alpha.push(b)
         width.length - 1
 
-# ════ raster_font.br ════
+# â•â•â•â• raster_font.br â•â•â•â•
 # boring-ui fixture bitmap font for the CPU reference rasterizer (src/raster.br, `DrawText`).
 #
 # The classic 5x7 pixel font (ASCII 0x20..0x7E, public domain, five column bytes per glyph, bit 0 = top row)
@@ -216,7 +216,7 @@ pub def [uint8] buildAtlas():
                     atlas[g * GLYPH_TEXELS + r * GLYPH_COLUMNS + c] = 255
     atlas
 
-# ════ raster.br ════
+# â•â•â•â• raster.br â•â•â•â•
 # boring-ui CPU reference rasterizer (docs/design-notes/boring-ui-renderer-draft.md, step 0).
 # Turns the backend-neutral display list (`[Command]`, see scene.br) into a pixel buffer. It is the ORACLE
 # every GPU kernel is later compared against, so it favours exact, boring semantics over speed.
@@ -712,7 +712,7 @@ pub def Raster rasterizeWith([Command] list, [Bitmap] images, GlyphAtlas glyphs,
     mut [float] opacities = []
     mut [string] skipped = []
     # the glyph atlas is built the first time a DrawText needs it
-    var mut [uint8] atlas = []
+    var [uint8] atlas = []
     mut [Area] clips = [Area(x0 = 0.0, y0 = 0.0, x1 = width as float, y1 = height as float)]
     for c in list:
         let base = opacities.length * count

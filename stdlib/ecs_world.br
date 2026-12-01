@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Mickaël LANOË
+# Copyright (C) 2026 MickaÃ«l LANOÃ‹
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # This file is part of Boring.
@@ -9,7 +9,7 @@
 #
 # See the LICENSE file at the project root for the full text.
 
-# Boring standard library — boring.ecs_world
+# Boring standard library â€” boring.ecs_world
 #
 # Core ECS entity/component/resource storage (`Component`, `Resource`, `Event`,
 # `Entity`, `World`), separated from Bevy compatibility stubs (`Text`, `Window`,
@@ -38,15 +38,15 @@ pub struct Entity:
 pub struct World:
     var int next_id = 0
     var int tick = 1
-    var mut [int] generations = []
-    var mut [bool] alive = []
-    var mut [{string = Component'shared}] components = []
-    var mut [{string = Component'actor}] actor_components = []
-    var mut [{string = int}] added_ticks = []
-    var mut [{string = int}] changed_ticks = []
-    var mut {string = Resource'shared} resources = {=}
-    var mut [int] free_ids = []
-    var mut [int] pending_free_ids = []
+    mut [int] generations = []
+    mut [bool] alive = []
+    mut [{string = Component'shared}] components = []
+    mut [{string = Component'actor}] actor_components = []
+    mut [{string = int}] added_ticks = []
+    mut [{string = int}] changed_ticks = []
+    mut {string = Resource'shared} resources = {=}
+    mut [int] free_ids = []
+    mut [int] pending_free_ids = []
 
     pub type req World startingAt(int first_id):
         mut w = World()
@@ -197,7 +197,7 @@ pub struct World:
             None: false
 
     pub req [Entity] queryEntities([string] with_types, [string] without_types):
-        var mut [Entity] result = []
+        mut [Entity] result = []
         var int i = 0
         while i < alive.count():
             if alive[i]:
