@@ -5560,6 +5560,19 @@ impl Transpiler {
                     {
                         let e = self.emit_expr(&a.value);
                         let e = e.strip_suffix(".clone()").map(str::to_owned).unwrap_or(e);
+                        if let Type::Qualified(inner, q) = pt.without_mut() {
+                            if let Type::Named(tn) = inner.as_ref() {
+                                if self.trait_method_names.contains_key(tn.as_str()) {
+                                    let trait_ty = self.emit_type(&Type::Qualified(inner.clone(), q.clone()));
+                                    let clone_fn = match self.config.threading {
+                                        crate::transpiler::ThreadingMode::Multi => "Arc::clone",
+                                        crate::transpiler::ThreadingMode::Single => "Rc::clone",
+                                    };
+                                    let base = e.strip_prefix('&').unwrap_or(&e);
+                                    return format!("&({clone_fn}(&{base}) as {trait_ty})");
+                                }
+                            }
+                        }
                         return if e.starts_with('&') { e } else { format!("&{e}") };
                     }
                 }

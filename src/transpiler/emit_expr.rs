@@ -4167,7 +4167,21 @@ impl Transpiler {
                     // may itself read through the same mutex (e.g. `p.depth = p.depth + 1`),
                     // and a non-reentrant Mutex/RwLock self-deadlocks if that read tries to
                     // lock while the write guard above it is still held in the same statement.
-                    let val_s = self.emit_expr_owned(value);
+                    let raw_val = self.emit_expr_owned(value);
+                    let fty = self.resolve_struct_name(obj)
+                        .and_then(|sn| self.struct_fields.get(sn.as_str()))
+                        .and_then(|fs| fs.iter().find(|(f, _)| f == field))
+                        .map(|(_, t)| t.without_mut().clone());
+                    let val_s = if !matches!(value.kind, ExprKind::Nil)
+                        && matches!(fty, Some(Type::Optional(_)))
+                        && !self.expr_is_declared_optional(value)
+                        && !raw_val.starts_with("Some(")
+                        && raw_val != "None"
+                    {
+                        format!("Some({})", raw_val)
+                    } else {
+                        raw_val
+                    };
                     let guard = self.mutex_var_write(v, v);
                     return format!("{{ let __v = {}; let mut __g = {}; __g.{} = __v; }}", val_s, guard, field);
                 }
@@ -6699,6 +6713,7 @@ impl Transpiler {
             if has_default_rest {
                 fields.push("..Default::default()".to_string());
             } else if self.config.ecs_backend == EcsBackend::Boring
+                && name.contains('<')
                 && matches!(name.split('<').next().unwrap_or(name), "Handle" | "Assets" | "ButtonInput" | "MessageReader")
             {
                 fields.push("_phantom: std::marker::PhantomData".to_string());

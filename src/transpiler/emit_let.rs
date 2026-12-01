@@ -2731,7 +2731,7 @@ impl Transpiler {
         let mut start = body.len();
         for line in body.lines().rev() {
             start -= line.len();
-            if ["Arc::new(", "Arc::clone(", "Rc::new(", "Rc::clone("].iter().any(|p| line.trim_start().starts_with(p)) {
+            if ["Arc::new(", "Arc::clone(", "Rc::new(", "Rc::clone(", "(Arc::new(", "(Arc::clone(", "(Rc::new(", "(Rc::clone("].iter().any(|p| line.trim_start().starts_with(p)) {
                 let at = start + (line.len() - line.trim_start().len());
                 if Self::call_spans_to_end(&body[at..]) { return true; }
             }
@@ -3439,9 +3439,29 @@ impl Transpiler {
             // T'shared → Arc<T> (multi) or Rc<T> (single): wrap accordingly.
             // 'inline source: wrap with .clone() to avoid moving the original binding.
             // 'owned source (Box<T>): dereference with * to move out of the box before wrapping.
-            Some(Type::Qualified(_, OwnerQual::Shared)) => {
+            Some(Type::Qualified(trait_inner, OwnerQual::Shared)) => {
                 let inner = self.emit_expr(value);
                 let is_heap = self.arg_is_heap_var(value);
+                let trait_coerce = if let Type::Named(tn) = trait_inner.as_ref() {
+                    if self.trait_method_names.contains_key(tn.as_str()) && !self.expr_is_shared_trait_object(value) {
+                        let ptr = match self.config.threading {
+                            crate::transpiler::ThreadingMode::Single => "Rc",
+                            crate::transpiler::ThreadingMode::Multi => "Arc",
+                        };
+                        Some(format!("{}<dyn {}>", ptr, normalize_type_name(tn, self.use_rc_str())))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let wrap_trait = |expr: String| -> String {
+                    if let Some(ref tty) = trait_coerce {
+                        format!("({} as {})", expr, tty)
+                    } else {
+                        expr
+                    }
+                };
                 // A bare (unannotated) local assigned from a call to a `'shared`-returning
                 // function (`let s = makeShared()`, no `Counter'shared` annotation) never
                 // gets `s` recorded into `var_types`/`arc_vars`/`rc_vars` — those are only
@@ -3463,13 +3483,13 @@ impl Transpiler {
                 // the callee gets an immutable snapshot of the value under the lock.
                 if let ExprKind::Var(v) = &value.kind {
                     if self.is_mutex_local(v.as_str()) && !self.fn_current_params.contains_key(v.as_str()) {
-                        return match self.config.threading {
+                        return wrap_trait(match self.config.threading {
                             crate::transpiler::ThreadingMode::Single => format!("Rc::new({v}.borrow().clone())"),
                             crate::transpiler::ThreadingMode::Multi => format!("Arc::new({v}.lock().unwrap().clone())"),
-                        };
+                        });
                     }
                 }
-                match self.config.threading {
+                let shared_expr = match self.config.threading {
                     crate::transpiler::ThreadingMode::Single => {
                         let already_rc_expr = inner.starts_with("Rc::new(") || inner.starts_with("Rc::clone(")
                             || Self::do_block_tail_is_shared_pointer(value, &inner);
@@ -3509,7 +3529,8 @@ impl Transpiler {
                             format!("Arc::new({})", inner)
                         }
                     }
-                }
+                };
+                wrap_trait(shared_expr)
             }
             // T'weak → Weak<T>: downgrade from Rc or Arc, unless already Weak.
             Some(t) if Self::is_weak_qualified(t) => {

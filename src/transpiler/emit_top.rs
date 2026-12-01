@@ -3902,10 +3902,20 @@ impl Transpiler {
         }
     }
 
+    fn emit_trait_or_inner_type(&self, inner: &Type) -> String {
+        if let Type::Named(n) = inner {
+            if self.trait_method_names.contains_key(n.as_str()) {
+                return format!("dyn {}", normalize_type_name(n, self.use_rc_str()));
+            }
+        }
+        self.emit_type(inner)
+    }
+
     pub(crate) fn emit_actor_type(&self, inner: &Type) -> String {
+        let inner_s = self.emit_trait_or_inner_type(inner);
         match self.config.threading {
-            crate::transpiler::ThreadingMode::Multi  => format!("Arc<std::sync::Mutex<{}>>", self.emit_type(inner)),
-            crate::transpiler::ThreadingMode::Single => format!("Rc<RefCell<{}>>", self.emit_type(inner)),
+            crate::transpiler::ThreadingMode::Multi  => format!("Arc<std::sync::Mutex<{}>>", inner_s),
+            crate::transpiler::ThreadingMode::Single => format!("Rc<RefCell<{}>>", inner_s),
         }
     }
 
