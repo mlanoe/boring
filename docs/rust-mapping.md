@@ -6,8 +6,6 @@ If you're learning Boring as a language, you don't need this document — see **
 
 ---
 
-<!-- Extracted from docs/book.md lines 1-382 (Getting Started; Variables and Mutability through Move semantics). -->
-
 ## 1. Getting Started — Rust mapping
 
 ### Hello, World
@@ -85,8 +83,6 @@ if condition {
 
 ---
 
-<!-- Extracted from book.md group 02 (Data Types / Collections, original lines 382-1267) -->
-
 ## Scalars → Rust types
 
 ### Scalar types
@@ -124,6 +120,13 @@ The mode is inferred by the transpiler from usage context; there is no explicit 
 
 ### String interpolation
 
+```boring
+let name = "Alice"
+let age  = 30
+print "Name: {name}, Age: {age}"
+print "Next year: {age + 1}"
+```
+
 ```rust
 println!("Name: {}, Age: {}", name, age);
 println!("Next year: {}", age + 1);
@@ -135,6 +138,20 @@ A hole whose type the transpiler cannot resolve falls back to Rust's `{:?}` debu
 
 Triple strings are expanded at lex time; the emitted Rust uses a regular string with `\n` for newlines and `format!` for interpolation:
 
+```boring
+let sql = """
+    SELECT *
+    FROM users
+    WHERE age > 18
+    """
+
+let query = """
+    SELECT *
+    FROM {table}
+    LIMIT {limit}
+    """
+```
+
 ```rust
 let sql = format!("SELECT *\nFROM users\nWHERE age > 18\n");
 let query = format!("SELECT *\nFROM {}\nLIMIT {}\n", table, limit);
@@ -144,6 +161,10 @@ let query = format!("SELECT *\nFROM {}\nLIMIT {}\n", table, limit);
 
 An ordinary string literal with the content escaped (no `format!`), identical to what a `"..."` literal with no holes produces:
 
+```boring
+let body = '''{"name": "Alice", "tags": ["a", "b"]}'''
+```
+
 ```rust
 let body: Arc<str> = Arc::<str>::from("{\"name\": \"Alice\", \"tags\": [\"a\", \"b\"]}");
 ```
@@ -151,6 +172,10 @@ let body: Arc<str> = Arc::<str>::from("{\"name\": \"Alice\", \"tags\": [\"a\", \
 ### `$` interpolation — `$"..."` / `$"""..."""`
 
 Rewritten to the regular interpolation form before parsing, so it produces the same `format!` call as the equivalent `"..."`:
+
+```boring
+let body = $"{\"name\": \"{name}\", \"age\": {age}, \"tags\": [\"a\", \"b\"]}"
+```
 
 ```rust
 let body = format!("{{\"name\": \"{}\", \"age\": {}, \"tags\": [\"a\", \"b\"]}}", name, age);
@@ -160,6 +185,12 @@ let body = format!("{{\"name\": \"{}\", \"age\": {}, \"tags\": [\"a\", \"b\"]}}"
 
 Tuple literal and index access:
 
+```boring
+let t = (42, "hello")
+let a = t.0
+let b = t.1
+```
+
 ```rust
 let t = (42isize, Arc::from("hello"));
 let a = t.0;
@@ -168,17 +199,30 @@ let b = t.1;
 
 Typed tuple variable:
 
+```boring
+let (int, string) t = (0, "hello")
+```
+
 ```rust
 let t: (isize, Arc<str>) = (0isize, Arc::from("hello"));
 ```
 
 Destructuring:
 
+```boring
+let (a, b) = t
+```
+
 ```rust
 let (a, b) = t;   // types inferred from tuple
 ```
 
 Tuple return type:
+
+```boring
+(int, int) minmax([int] nums):
+    (nums[0], nums[1])
+```
 
 ```rust
 fn minmax(nums: Vec<isize>) -> (isize, isize) {
@@ -187,6 +231,10 @@ fn minmax(nums: Vec<isize>) -> (isize, isize) {
 ```
 
 `map` works correctly for heterogeneous tuples because Rust infers the result type of each slot independently:
+
+```boring
+let (x1, x2) = points.map(:x)
+```
 
 ```rust
 let (x1, x2) = {
@@ -198,6 +246,13 @@ let (x1, x2) = {
 ## Type casting and equality — generated code
 
 ### Type casting — `as`
+
+```boring
+let n    = "42" as int
+let f    = 42 as float
+let s    = 3 as string
+let safe = ("42" as int) else -1
+```
 
 ```rust
 let n: Option<isize> = "42".parse().ok();
@@ -212,6 +267,10 @@ let safe = "42".parse::<isize>().unwrap_or(-1);
 
 Assignment of a `'shared`/`'actor`/`'guard`-qualified value is an implicit `Rc`/`Arc` clone (reference count increment), never a deep copy.
 
+```boring
+a === b
+```
+
 ```rust
 Arc::ptr_eq(&a, &b)   // T'shared objects (multi-thread)
 Rc::ptr_eq(&a, &b)    // T'shared objects (single-thread)
@@ -220,6 +279,11 @@ Rc::ptr_eq(&a, &b)    // T'shared objects (single-thread)
 ## Collections → Rust types
 
 ### Arrays — `[T]`
+
+```boring
+let numbers = [1, 2, 3, 4, 5]
+let [int] empty = []
+```
 
 ```rust
 let numbers: Vec<isize> = vec![1, 2, 3, 4, 5];
@@ -251,6 +315,11 @@ On `--target metal|cuda|rocm` the kernel-file host emitters resolve a collection
 
 #### Array fill and comprehension
 
+```boring
+let zeros   = [0 for ..<10]
+let squares = [i * i for i in ..<5]
+```
+
 ```rust
 let zeros: Vec<isize>   = vec![0isize; 10];
 let squares: Vec<isize> = (0..5isize).map(|i| i * i).collect();
@@ -260,12 +329,25 @@ let squares: Vec<isize> = (0..5isize).map(|i| i * i).collect();
 
 Analogous to Rust's `[T; N]`:
 
+```boring
+let [float, 4] v = [1.0, 2.0, 3.0, 4.0]
+let [int, 3]   z = [0 for ..<3]
+```
+
 ```rust
 let v: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
 let z: [isize; 3] = [0isize; 3];
 ```
 
 #### Array slicing
+
+```boring
+let b = a[1..<3]
+let c = a[..<3]
+let d = a[2..]
+let e = a[..]
+let f = a[1..=3]
+```
 
 ```rust
 let b = a[1..3].to_vec();
@@ -304,6 +386,11 @@ let f = a[1..=3].to_vec();
 
 ### Dictionaries — `{K=V}`
 
+```boring
+let {string=int} scores = {"Alice" = 90, "Bob" = 85}
+let {int=int} empty_map = {=}
+```
+
 ```rust
 let scores: HashMap<Arc<str>, isize> = HashMap::from([...]); // literals coerced via .to_arc()
 let empty_map: HashMap<isize, isize> = HashMap::new();
@@ -325,6 +412,11 @@ let empty_map: HashMap<isize, isize> = HashMap::new();
 | `d.filter((k,v): cond)`     | `d.into_iter().filter(\|(k,v)\| cond).collect()` |
 
 ### Sets — `{T}`
+
+```boring
+let {int} unique = {1, 2, 3}
+let {int} empty_set = {}
+```
 
 ```rust
 let unique: HashSet<isize> = HashSet::from([1, 2, 3]);
@@ -353,6 +445,13 @@ A set/dict literal without a type annotation is checked only when the element/ke
 
 The transpiler emits `BoringArrayIndex`, `BoringDictIndex`, and `BoringSetIndex` extension traits in the preamble:
 
+```boring
+var i = nums.firstIndex()
+while let idx = i:
+    print "{nums[idx]}"
+    i = nums.nextIndex(idx)
+```
+
 ```rust
 // arrays / sets → Option<usize>; dicts → Option<K>
 let mut i = nums.boring_first_index();
@@ -370,6 +469,11 @@ while let Some(idx) = i {
 
 ### Basic definition
 
+```boring
+int add(int a, int b):
+    a + b
+```
+
 ```rust
 fn add(a: isize, b: isize) -> isize {
     a + b
@@ -377,6 +481,11 @@ fn add(a: isize, b: isize) -> isize {
 ```
 
 ### The `def` keyword is optional
+
+```boring
+def greet(string name):
+    print "Hello, {name}!"
+```
 
 ```rust
 fn greet(name: &str) {
@@ -386,6 +495,22 @@ fn greet(name: &str) {
 
 Collection-returning functions:
 
+```boring
+[int] first_n(int n):
+    mut result = []
+    for i in 1..=n: result.push(i)
+    result
+
+{int} unique_squares():
+    {1, 4, 9, 4, 1}
+
+{string=int} char_count(string s):
+    mut counts = {=}
+    for ch in s.chars():
+        counts[ch] = (counts[ch] else 0) + 1
+    counts
+```
+
 ```rust
 fn first_n(n: isize) -> Vec<isize> { (1..=n).collect() }
 fn unique_squares() -> std::collections::HashSet<isize> { [1,4,9].into() }
@@ -393,6 +518,11 @@ fn char_count(s: &str) -> std::collections::HashMap<Arc<str>, isize> { ... }
 ```
 
 ### `void` functions
+
+```boring
+def greet(string name):
+    print "Hello, {name}!"
+```
 
 ```rust
 fn greet(name: &str) {
@@ -404,6 +534,11 @@ fn greet(name: &str) {
 
 Default values are inlined at call sites:
 
+```boring
+string say(string msg = "hi"):
+    msg
+```
+
 ```rust
 fn say(msg: &str) -> Arc<str> { Arc::<str>::from(msg.to_string()) }
 ```
@@ -411,6 +546,11 @@ fn say(msg: &str) -> Arc<str> { Arc::<str>::from(msg.to_string()) }
 ### Labeled arguments
 
 Rust has no labeled arguments — keyword-argument crates simulate them. Boring compiles a labeled call to a positional one, reordered into declaration order:
+
+```boring
+greet("Alice", "Hello")
+greet(greeting = "Hi", name = "Bob")
+```
 
 ```rust
 greet("Alice".into(), "Hello".into())
@@ -420,6 +560,17 @@ greet("Bob".into(), "Hi".into())   // reordered to declaration order
 ### Pass-by-reference — automatic
 
 Structs, enums, arrays, dicts, and sets are passed by reference: the transpiler injects `&` automatically at both the parameter type and the call site.
+
+```boring
+float length(Point p):
+    p.x * p.x + p.y * p.y
+
+def print_points(Point a, Point b):
+    ...
+
+length(p)
+print_points(p, q)
+```
 
 ```rust
 fn length(p: &Point) -> f64 { p.x * p.x + p.y * p.y }
@@ -434,6 +585,15 @@ Primitive types (`int`, `float`, `bool`, `uint`) map to Rust's `Copy` scalar typ
 ### Mutable parameters — `var`
 
 A `var` parameter is passed by `&mut` — changes to the parameter are visible at the call site through the pointer:
+
+```boring
+def add_one(var int x):
+    x += 1
+
+var n = 5
+add_one(n)
+print n   # 6
+```
 
 ```rust
 fn add_one(x: &mut isize) { *x += 1; }
@@ -456,6 +616,15 @@ A `mut` struct/enum parameter transpiles to a `&mut T` parameter type; the call 
 
 **Collection `mut` parameters.** `mut [uint8] b` transpiles to a `&mut Vec<u8>` parameter; the call site passes `&mut buf`, never cloned or moved:
 
+```boring
+def fill(mut [uint8] b): b[0] = 7 as uint8
+
+def main():
+    mut [uint8] buf = [0 as uint8 for i in 0..<4]
+    fill(buf)
+    print buf[0]    # 7
+```
+
 ```rust
 fn fill(b: &mut Vec<u8>) { b[0] = 7u8; }
 
@@ -470,6 +639,13 @@ fn main() {
 
 The transpiler mangles names with the parameter types, and resolves overloaded call sites statically at compile time:
 
+```boring
+string describe(int n):    "number: {n}"
+string describe(float f):  "float: {f}"
+string describe(string s): "text: {s}"
+string describe(bool b):   "flag: {b}"
+```
+
 ```rust
 fn describe__int(n: isize) -> Arc<str> { ... }
 fn describe__float(f: f64) -> Arc<str> { ... }
@@ -481,6 +657,12 @@ fn describe__bool(b: bool) -> Arc<str> { ... }
 
 Struct methods are mangled the same way:
 
+```boring
+ext Animal:
+    req string speak(int times):    "{self.name} x{times}"
+    req string speak(string sound): "{self.name}: {sound}!"
+```
+
 ```rust
 fn speak__int(&self, times: isize) -> Arc<str> { ... }
 fn speak__string(&self, sound: Arc<str>) -> Arc<str> { ... }
@@ -489,6 +671,12 @@ fn speak__string(&self, sound: Arc<str>) -> Arc<str> { ... }
 ### Throwing functions — `throws`
 
 A `throws` function returns `Result<T, Box<dyn Error>>`:
+
+```boring
+int divide(int a, int b) throws:
+    guard b != 0 else throw "division by zero"
+    a / b
+```
 
 ```rust
 fn divide(a: isize, b: isize) -> Result<isize, Box<dyn std::error::Error>> {
@@ -500,6 +688,11 @@ fn divide(a: isize, b: isize) -> Result<isize, Box<dyn std::error::Error>> {
 ### Function-typed parameters (higher-order)
 
 A function-typed parameter becomes an `impl Fn(...)` bound:
+
+```boring
+int apply(int f(int), int x):
+    f(x)
+```
 
 ```rust
 fn apply(f: impl Fn(isize) -> isize, x: isize) -> isize {
@@ -513,6 +706,11 @@ fn apply(f: impl Fn(isize) -> isize, x: isize) -> isize {
 
 Full-line comments are preserved by `boring build`; inline (trailing) comments are stripped:
 
+```boring
+# This is a comment
+let x = 42   # inline comment (not preserved by the transpiler)
+```
+
 ```rust
 // This is a comment
 let x: isize = 42;
@@ -523,6 +721,15 @@ let x: isize = 42;
 ## 7. Control Flow
 
 ### `if` / `elif` / `else`
+
+```boring
+if score >= 90:
+    print "A"
+elif score >= 80:
+    print "B"
+else:
+    print "C"
+```
 
 ```rust
 if score >= 90 {
@@ -536,6 +743,11 @@ if score >= 90 {
 
 ### `if let`
 
+```boring
+if let v = maybe:
+    print "got: {v}"
+```
+
 ```rust
 if let Some(v) = maybe {
     println!("got: {}", v);
@@ -548,6 +760,12 @@ if let Some(v) = maybe {
 
 ### `guard`
 
+```boring
+string check(int n):
+    guard n >= 0 else return "negative"
+    "ok ({n})"
+```
+
 ```rust
 fn check(n: isize) -> Arc<str> {
     if n < 0 { return Arc::from("negative"); }
@@ -557,6 +775,12 @@ fn check(n: isize) -> Arc<str> {
 
 ### `guard let`
 
+```boring
+string connect(string? host):
+    guard let host else return "no host"
+    "Connecting to {host}"
+```
+
 ```rust
 fn connect(host: Option<Arc<str>>) -> Arc<str> {
     let Some(host) = host else { return Arc::from("no host"); };
@@ -565,6 +789,15 @@ fn connect(host: Option<Arc<str>>) -> Arc<str> {
 ```
 
 ### `match`
+
+```boring
+string describe(int n):
+    match n:
+        0:          "zero"
+        1 | 2 | 3:  "small"
+        x if x < 0: "negative"
+        _:          "large"
+```
 
 ```rust
 fn describe(n: isize) -> Arc<str> {
@@ -579,12 +812,23 @@ fn describe(n: isize) -> Arc<str> {
 
 ### `while`
 
+```boring
+var i = 0
+while i < 5: i += 1
+```
+
 ```rust
 let mut i = 0isize;
 while i < 5 { i += 1; }
 ```
 
 ### `while let`
+
+```boring
+while let v = next_item(idx):
+    print "got {v}"
+    idx += 1
+```
 
 ```rust
 while let Some(v) = next_item(idx) {
@@ -595,6 +839,11 @@ while let Some(v) = next_item(idx) {
 
 Over a channel receiver (an async/task context):
 
+```boring
+while let task_id = receiver.recv():
+    process(task_id)
+```
+
 ```rust
 while let Some(task_id) = receiver.recv().await {
     process(task_id).await;
@@ -602,6 +851,11 @@ while let Some(task_id) = receiver.recv().await {
 ```
 
 ### `for` over a collection
+
+```boring
+for word in ["boring", "is", "fun"]:
+    print "  {word}"
+```
 
 ```rust
 for word in ["boring", "is", "fun"].iter() {
@@ -611,6 +865,11 @@ for word in ["boring", "is", "fun"].iter() {
 
 ### `for` with index — auto-enumerate
 
+```boring
+for i, v in fruits:
+    print "{i}: {v}"
+```
+
 ```rust
 for (i, v) in fruits.iter().enumerate() {
     println!("{}: {}", i, v);
@@ -618,6 +877,11 @@ for (i, v) in fruits.iter().enumerate() {
 ```
 
 ### `for` over a dict — key-value destructuring
+
+```boring
+for name, score in scores:
+    print "{name}: {score}"
+```
 
 ```rust
 for (name, score) in scores.iter() {
@@ -627,12 +891,21 @@ for (name, score) in scores.iter() {
 
 ### `for` over a range
 
+```boring
+for k in 1..=5: print "{k}"
+for k in 1..<5: print "{k}"
+```
+
 ```rust
 for k in 1isize..=5 { println!("{}", k); }
 for k in 1isize..5  { println!("{}", k); }
 ```
 
 ### `for` without a variable — repeat N times
+
+```boring
+for 1..=5: print "tick"
+```
 
 ```rust
 for _ in 1isize..=5 { println!("tick"); }
@@ -641,6 +914,11 @@ for _ in 1isize..=5 { println!("tick"); }
 ### `for ... where` filter guard
 
 The `where` guard compiles to a `continue`-guarded loop body (not an iterator `.filter()`), so loop variables remain plain loop bindings:
+
+```boring
+for n in numbers where n % 2 == 0:
+    print "{n}"
+```
 
 ```rust
 for n in numbers.iter().cloned() {
@@ -655,6 +933,16 @@ A `query` expression transpiles directly to zero-cost idiomatic Rust iterator ch
 
 ### `loop` with `break` and `continue`
 
+```boring
+var acc = 0
+var idx = 0
+loop:
+    idx += 1
+    if idx % 2 == 0: continue
+    acc += idx
+    if idx >= 7: break
+```
+
 ```rust
 let mut acc = 0isize;
 let mut idx = 0isize;
@@ -668,6 +956,12 @@ loop {
 
 ### `loop` as expression
 
+```boring
+let total = loop:
+    n += 1
+    if n >= 5: break n * 2
+```
+
 ```rust
 let total = loop {
     n += 1;
@@ -678,6 +972,13 @@ let total = loop {
 ### `do` / `while`
 
 `do ... while` compiles to a `loop` with the condition checked (and negated) at the end of the body:
+
+```boring
+var j = 0
+do:
+    j += 1
+while j < 3
+```
 
 ```rust
 let mut j = 0isize;
@@ -690,6 +991,13 @@ loop {
 ### `do:` — scoped block
 
 A bare `do:` block compiles to an ordinary Rust block expression:
+
+```boring
+let result = do:
+    let a = expensive_compute()
+    let b = a * 2
+    b + 1
+```
 
 ```rust
 let result = {
@@ -852,6 +1160,11 @@ A getter named `name` becomes a `fn name(&self) -> T`; its paired setter becomes
 
 ### `as string:`
 
+```boring
+as string:
+    "({self.x}, {self.y})"
+```
+
 ```rust
 impl std::fmt::Display for Vec2 { /* ... */ }
 ```
@@ -859,6 +1172,16 @@ impl std::fmt::Display for Vec2 { /* ... */ }
 ### Composition and implicit conversion — `as Type:`
 
 Rust has no automatic coercion — the generated conversion methods must be called explicitly:
+
+```boring
+struct Dog:
+    init(pub Animal base, pub string breed)
+    as Animal:
+        self.base
+    req string describe(): self.base.name + " (" + self.breed + ")"
+
+greet(d)
+```
 
 ```rust
 impl Dog {
@@ -873,6 +1196,18 @@ greet(d.into_animal());
 `into_animal_mut` (the `_mut` variant) is only generated when the `as Type:` body is exactly `self.field` — returning `&mut T` out of a computed/temporary value would be invalid Rust, so computed conversion bodies only get the immutable `into_*` method.
 
 ### Anonymous call operator — `def ()` / `req ()`
+
+```boring
+struct Adder:
+    int base
+    req int ():
+        base + 10
+
+struct Counter:
+    var int value = 0
+    def ():
+        value += 1
+```
 
 ```rust
 impl Adder {
@@ -892,8 +1227,6 @@ The compiler statically ensures every `data` type is `Send + Sync + 'static` in 
 Automatic trait derives for `data` include `Debug`, `Clone`, `PartialEq`, and — where every field itself supports it — `Eq` and `Hash`. Unit `data` types (`pass`, no fields) additionally derive `Copy` and `Default`.
 
 ---
-
-<!-- Extracted from book.md §9 Enums and Pattern Matching, §10 Traits and Extensions -->
 
 ## Enums and pattern matching → Rust
 
@@ -951,6 +1284,12 @@ fn eval(e: Expr) -> isize {
 
 ### Struct destructuring in match
 
+```boring
+match p:
+    Point(x, y) if x == y: "on diagonal"
+    Point(x, y):            "off diagonal ({x}, {y})"
+```
+
 ```rust
 match p {
     Point { x, y } if x == y => "on diagonal",
@@ -971,6 +1310,19 @@ site.
 Both keywords transpile to a plain `&self` method when the enum has no
 `mut`-qualified variant field:
 
+```boring
+enum EColor:
+    Red
+    Green
+    Blue
+
+    def string ename():
+        match self:
+            Red:   "red"
+            Green: "green"
+            Blue:  "blue"
+```
+
 ```rust
 impl EColor {
     fn ename(&self) -> Rc<str> {
@@ -987,6 +1339,15 @@ impl EColor {
 
 When an enum has at least one `mut`-qualified variant field, every `def`
 method on that enum gets a genuine `&mut self`:
+
+```boring
+enum Holder:
+    Value(mut Point p)
+
+    def bumpit():
+        match self:
+            Value(p): p.bump()
+```
 
 ```rust
 enum Holder {
@@ -1029,6 +1390,10 @@ declared) type:
 The transpiler emits a standard `match` block for the inline form, identical
 to the block form's output:
 
+```boring
+let msg = match status with 200: "ok", 404: "not found", _: "error"
+```
+
 ```rust
 let msg = match status {
     200 => "ok",
@@ -1041,12 +1406,31 @@ let msg = match status {
 
 ### Defining a trait
 
+```boring
+trait Named:
+    req string name()
+
+trait Describable:
+    req string describe()
+```
+
 ```rust
 trait Named       { fn name(&self)     -> Arc<str>; }
 trait Describable { fn describe(&self) -> Arc<str>; }
 ```
 
 ### Type-level methods in traits
+
+```boring
+trait Factory:
+    type def Self create()
+    type req string type_name()
+
+struct Dog as Factory:
+    string name
+    pub type def Dog create(): Dog(name = "Rex")
+    pub type req string type_name(): "Dog"
+```
 
 ```rust
 trait Factory {
@@ -1065,6 +1449,15 @@ Both the struct-header form (`struct Foo as Trait:`) and the `ext Foo as
 Trait:` form produce identical generated Rust — a straightforward `impl Trait
 for Foo`:
 
+```boring
+struct Animal as Named, Describable:
+    string species
+    string sound
+
+    req string name():     self.species
+    req string describe(): "{self.species} says {self.sound}"
+```
+
 ```rust
 impl Named for Animal {
     fn name(&self) -> Arc<str> { self.species.clone() }
@@ -1078,6 +1471,12 @@ impl Describable for Animal {
 
 ### Adding methods to an existing type — `ext`
 
+```boring
+ext Animal:
+    req bool louder_than(Animal other):
+        self.sound.length > other.sound.length
+```
+
 ```rust
 impl Animal {
     fn louder_than(&self, other: &Animal) -> bool {
@@ -1088,6 +1487,12 @@ impl Animal {
 
 ### Implementing a trait for an existing type — `ext … as Trait:`
 
+```boring
+ext Animal as Greetable:
+    req string greet():
+        "Hi, I'm a {self.species}!"
+```
+
 ```rust
 impl Greetable for Animal {
     fn greet(&self) -> Arc<str> {
@@ -1097,6 +1502,15 @@ impl Greetable for Animal {
 ```
 
 ### Supertraits
+
+```boring
+trait Named:
+    req string name()
+
+trait Describable as Named:
+    req string describe():
+        "{self.name()} (no description)"
+```
 
 ```rust
 trait Named { fn name(&self) -> Arc<str>; }
@@ -1110,6 +1524,14 @@ trait Describable: Named {           // supertrait
 
 ### Default method implementations
 
+```boring
+trait Greetable:
+    req string name()
+
+    req string greet():
+        "Hello, I'm {self.name()}!"
+```
+
 ```rust
 trait Greetable {
     fn name(&self) -> Arc<str>;
@@ -1120,6 +1542,20 @@ trait Greetable {
 ```
 
 ### Associated types
+
+```boring
+trait Container:
+    type Item
+    req Item first()
+    req int  count()
+
+struct IntBox:
+    [int] values
+    type Item = int
+    as Container:
+        req Item first(): self.values[0]
+        req int count():  self.values.length
+```
 
 ```rust
 trait Container {
@@ -1138,6 +1574,20 @@ impl Container for IntBox {
 
 Boring's `type Item<&a>` syntax maps directly onto a Rust GAT, with the `&a`
 lifetime parameter becoming a Rust `'a`:
+
+```boring
+trait Producer:
+    type Item<&a>
+    req Item<&a> next()
+
+struct Counter:
+    init(pub int value)
+    type Item<&a> = int
+
+ext Counter as Producer:
+    req Item<&a> next():
+        self.value + 1
+```
 
 ```rust
 trait Producer {
@@ -1175,6 +1625,12 @@ it for every struct/enum that is ever used as an `as` downcast target. This
 is what lets a checked downcast (`n as A`) work against a `Box<dyn Trait>`
 value at runtime:
 
+```boring
+def pick(Node n):
+    let a = n as A
+    ...
+```
+
 ```rust
 pub trait BoringAnyCast { fn boring_as_any(&self) -> &dyn std::any::Any; }
 pub trait Node: BoringAnyCast { fn name(&self) -> Arc<str>; }
@@ -1200,6 +1656,15 @@ which has no such restriction, hands back the same object instead of a copy.
 
 `Introspect` compiles to a small fixed set of Rust types plus one
 synthesized `impl` per conforming struct/enum:
+
+```boring
+struct Point as Introspect:
+    float x
+    float y
+    string label
+
+let info = p.introspect()
+```
 
 ```rust
 enum FieldValue { Int(isize), Float(f64), Bool(bool), Str(Arc<str>), Other(String) }
@@ -1259,6 +1724,12 @@ implementation, not a bug.
 
 ### Dynamic dispatch (Introspect collections)
 
+```boring
+let [Introspect] items = [Point(x = 1.0, y = 2.0, label = "a"), Shape.Circle(3.0)]
+for item in items:
+    print item.introspect().typeName
+```
+
 ```rust
 let items: Vec<Box<dyn Introspect>> = vec![
     Box::new(Point { x: 1.0, y: 2.0, label: Arc::from("a") }),
@@ -1277,6 +1748,11 @@ for item in &items {
 
 The built-in `Error` enum is generated roughly as:
 
+```boring
+# Built-in variants: Error.Expired, Error.Cancelled, Error.NotFound, Error.InvalidInput, Error.OutOfBounds
+throw Error.NotFound
+```
+
 ```rust
 #[derive(Debug, Clone)]
 enum Error { Expired, Cancelled, NotFound, InvalidInput, OutOfBounds }
@@ -1287,6 +1763,15 @@ impl std::error::Error for Error {}
 > The full generated representation of `throw`/`catch` (`BoringError`, `TypeId` dispatch, typed vs. untyped throws) is covered in depth in [Error handling internals](#error-handling-internals), and Boring/Rust `Result` interop in [Advanced — Compatibility with Rust Result types](#advanced--compatibility-with-rust-result-types).
 
 `try? expr` lowers to `.ok()` on the underlying `Result`, regardless of whether that `Result` was produced by Boring's own `throws` desugaring or written directly against an externally-declared function returning `Result<T, E>`:
+
+```boring
+int divide(int a, int b) throws:
+    guard b != 0 else throw "division by zero"
+    a / b
+
+let r1 = try? divide(10, 2)   # 5
+let r2 = try? divide(10, 0)   # nil
+```
 
 ```rust
 fn divide(a: isize, b: isize) -> Result<isize, Box<dyn std::error::Error>> {
@@ -1304,6 +1789,11 @@ let r2 = divide(10, 0).ok();   // None
 
 `T?` is `Option<T>`:
 
+```boring
+let int? some_val = 42
+let int? no_val   = nil
+```
+
 ```rust
 let some_val: Option<isize> = Some(42);
 let no_val:   Option<isize> = None;
@@ -1311,12 +1801,21 @@ let no_val:   Option<isize> = None;
 
 `else` nil-coalescing compiles to `Option::unwrap_or`:
 
+```boring
+print "{some_val else 0}"
+print "{no_val   else 0}"
+```
+
 ```rust
 println!("{}", some_val.unwrap_or(0));
 println!("{}", no_val.unwrap_or(0));
 ```
 
 Optional chaining `?.` compiles to a chain of `Option::and_then`/`Option::map`:
+
+```boring
+let name = user?.profile?.name
+```
 
 ```rust
 let name = user.and_then(|u| u.profile).map(|p| p.name);
@@ -1328,6 +1827,15 @@ let name = user.and_then(|u| u.profile).map(|p| p.name);
 
 ### Generic functions / structs
 
+```boring
+T identity(T x): x
+T first([T] items): items[0]
+
+struct Pair<T, U>:
+    T first
+    U second
+```
+
 ```rust
 fn identity<T>(x: T) -> T { x }
 fn first<T>(items: Vec<T>) -> T { items[0].clone() }
@@ -1336,6 +1844,18 @@ struct Pair<T, U> { first: T, second: U }
 ```
 
 ### Trait constraints — `as`
+
+```boring
+struct Wrapper<T as Display>:
+    T item
+
+string describe<T as Display>(T x):
+    "value: {x}"
+
+struct Tagged<T as Display + Eq>:
+    T value
+    string tag
+```
 
 ```rust
 struct Wrapper<T: Display> { item: T }
@@ -1352,6 +1872,12 @@ struct Tagged<T: Display + Eq> { value: T, tag: String }
 | `<Drawable> f(<Drawable> x)` | `(impl Drawable) -> impl Drawable` | Independent impl params |
 | `T f<T as Drawable>(T x)` | `fn<T: Drawable>(T) -> T` | Same type in multiple positions |
 | `struct S<T as Drawable>` | `struct S<T: Drawable>` | Generic struct with bound |
+
+```boring
+<Drawable> scale(float factor): ...
+string describe(<Drawable> shape): ...
+<Drawable> transform(<Drawable> other): ...
+```
 
 ```rust
 fn scale(&self, factor: f64) -> impl Drawable { … }
@@ -1375,6 +1901,15 @@ A qualifier parameter (`struct Board<'elem>`) never reaches the generated Rust a
 
 ### Const generics — `<uint N>` → Rust types
 
+```boring
+struct Stack<T, uint N>:
+    [T] data
+    int len
+
+    req uint capacity(): N
+    req bool is_full():  len == N as int
+```
+
 ```rust
 struct Stack<T: Clone + std::fmt::Debug, const N: usize> {
     data: Vec<T>,
@@ -1384,6 +1919,15 @@ impl<T: Clone + std::fmt::Debug, const N: usize> Stack<T, N> {
     fn capacity(&self) -> usize { N }
     fn is_full(&self)  -> bool  { self.len == N as isize }
 }
+```
+
+```boring
+T get(Stack<T, uint N> s, int i):
+    guard i < N as int else throw Error.OutOfBounds
+    s.data[i]
+
+uint capacity_of(Stack<T, uint N> s):
+    N
 ```
 
 ```rust
@@ -1658,6 +2202,11 @@ generated projects alike (the transpiler adds them to the generated
 
 ### Stream methods — Rust equivalent
 
+```boring
+stream req int upTo(int n):
+    ...
+```
+
 **Rust equivalent** (`stream req int upTo`, sequential body)
 ```rust
 fn upTo(&self, n: isize) -> impl Iterator<Item = isize> + '_ { … }
@@ -1701,6 +2250,11 @@ fn count_up(n: isize) -> impl Iterator<Item = isize> {
 ```
 
 Consumers compile to a plain Rust `for` loop — no `await`, no pinning:
+
+```boring
+for x in count_up(5):
+    ...
+```
 
 ```rust
 for x in count_up(5) { … }
@@ -1773,14 +2327,18 @@ In single-thread mode (`--threading single`), `channel` maps to `local_channel::
 
 ### Sending, receiving, and the full example
 
+```boring
+let tx, rx = channel<int>(4)
+tx.send(v)
+for n in rx:
+    ...
+```
+
 ```rust
-// let tx, rx = channel<int>(4)
 let (tx, mut rx) = tokio::sync::mpsc::channel::<isize>(4);
 
-// tx.send(v)
 tx.send(v).await.unwrap();
 
-// for n in rx:
 while let Some(n) = rx.recv().await { … }
 ```
 
@@ -1801,6 +2359,12 @@ Functions that contain a `channel(…)` call or a `task:` expression are automat
 
 #### `oneshot<T>()` — single-shot response
 
+```boring
+let tx, rx = oneshot<int>()
+task: tx.send(42)
+let result = rx.value
+```
+
 **Rust equivalent**
 ```rust
 let (tx, rx) = tokio::sync::oneshot::channel::<isize>();
@@ -1817,6 +2381,14 @@ let result = rx.await.unwrap();
 Both endpoints are `Send`. The same backend (`tokio::sync::oneshot`) is used in both single-thread and multi-thread mode.
 
 #### `broadcast<T>(cap)` — fan-out
+
+```boring
+let tx, rx = broadcast<string>(16)
+let rx2 = tx.subscribe()
+...
+for msg in rx:  print "rx1: {msg}"
+for msg in rx2: print "rx2: {msg}"
+```
 
 **Rust equivalent (multi-thread)**
 ```rust
@@ -1838,6 +2410,13 @@ while let Ok(msg) = rx2.recv().await { println!("rx2: {}", msg); }
 
 **Single-thread mode** — broadcast maps to an inlined `local_broadcast` primitive (emitted as a prelude in the generated file). It uses `Rc<RefCell<VecDeque<T>>>` per subscriber slot and `tokio::sync::Notify` for wakeups. The only bound on `T` is `Clone`. The API is identical at the Boring level; only the emitted Rust differs:
 
+```boring
+let tx, rx = broadcast<string>(16)
+let rx2 = tx.subscribe()
+tx.send("hello")
+for msg in rx: ...
+```
+
 ```rust
 // single-thread broadcast — emitted by the transpiler
 let tx = local_broadcast::<Arc<str>>();
@@ -1852,6 +2431,15 @@ while let Some(msg) = rx.recv().await { … }
 The capacity argument is accepted but has no effect for `local_broadcast` (the buffer grows dynamically).
 
 #### `watch<T>(initial)` — observable value
+
+```boring
+let tx, rx = watch<int>(0)
+...
+for val in rx:
+    print "changed: {val}"
+    if val >= 2: break
+print "current: {rx.value}"
+```
 
 **Rust equivalent**
 ```rust
@@ -1881,14 +2469,18 @@ println!("current: {}", rx.borrow().clone());
 
 `task f()` spawns via `tokio::spawn` and the handle Boring exposes is backed by a `tokio::task::JoinHandle<T>`.
 
+```boring
+let f1 = task fetch_users()
+let users = f1.value
+
+let users2, products2 = join(task fetch_users(), task fetch_products())
+```
+
 ```rust
-// let f1 = task fetch_users()
 let f1 = tokio::spawn(async move { fetch_users().await });
 
-// let users = f1.value
 let users = f1.await.expect("task panicked");
 
-// let users2, products2 = join(task fetch_users(), task fetch_products())
 let (__jh0, __jh1) = tokio::join!(
     tokio::spawn(async move { fetch_users().await }),
     tokio::spawn(async move { fetch_products().await }),
@@ -1901,8 +2493,14 @@ Inside a `throws` function `.value` becomes `.await?`; elsewhere it becomes `.aw
 
 ### `Future<T>` → polling and cancellation codegen
 
+```boring
+let f = task compute(21)
+f.done
+f.value(.fromSecs(5))
+f.cancel()
+```
+
 ```rust
-// let f = task compute(21)
 let f = tokio::spawn(async move { compute(21).await });
 
 // f.done
@@ -1919,6 +2517,16 @@ __cancel_f.cancel()
 ### `wait` → `tokio::time::sleep`
 
 `wait dur` is equivalent to `tokio::time::sleep(dur).await`.
+
+```boring
+task monitor():
+    var ticks = 0
+    loop:
+        wait Duration.fromSecs(1)
+        ticks += 1
+        log.info("heartbeat #{ticks}")
+        if ticks >= 5: break
+```
 
 **Rust equivalent**
 ```rust
@@ -1959,6 +2567,11 @@ This maps directly to `(SystemTime::now().duration_since(UNIX_EPOCH)?).as_secs()
 
 `task(dur): body` is equivalent to spawning `tokio::spawn(async move { tokio::time::timeout(dur, body).await? })`.
 
+```boring
+let f = task(Duration.fromSecs(5)): fetch(url)
+let res = f.value
+```
+
 **Rust equivalent**
 ```rust
 let f = tokio::spawn(async move {
@@ -1973,12 +2586,16 @@ let f = tokio::spawn(async move {
 
 The transpiler picks `timeout` or `timeout_at` based on the type of the first argument (`Duration` vs. `Instant`):
 
+```boring
+timeout(Duration.fromSecs(5)): fetch(url)
+timeout(Instant.now() + Duration.fromSecs(5)): fetch(url)
+```
+
 ```rust
 // Duration → tokio::time::timeout(dur, …).await?
-// timeout(Duration.fromSecs(5)): fetch(url)
-
 // Inline Instant → tokio::time::timeout_at(instant, …).await?
-// timeout(Instant.now() + Duration.fromSecs(5)): fetch(url)
+tokio::time::timeout(dur, fetch(url)).await?
+tokio::time::timeout_at(instant, fetch(url)).await?
 ```
 
 Inside a **cancellable** `task` function (one that can receive `.cancel()`), `timeout` races three branches simultaneously using `select!`: the future itself, the timer, and the cancellation token. Both expiry and cancellation throw distinct typed errors (`Error.Expired` / `Error.Cancelled`).
@@ -2045,7 +2662,11 @@ Qualifier shorthands, independent of `--mode`/`--threading`:
 
 ### `'observed` — generated shape
 
-Conceptually:
+For a `T'inline'observed` (or `'owned'observed`, `'actor'observed`, `'guard'observed`) binding or field, the transpiler wraps the value in `BoringObserved<V>`, conceptually:
+
+```boring
+mut count'inline'observed = 0
+```
 
 ```rust
 struct BoringObserved<V> { value: V, subscribers: /* separate, independently-locked list of callbacks */ }
@@ -2082,6 +2703,14 @@ for a plain `'actor`/`'guard` field in that same mode — `Arc<Mutex<T>>`/
 `Arc<RwLock<T>>` has none there either).
 
 ### `'static` — Rust equivalent
+
+```boring
+let Config'static APP_CONFIG = Config(debug = false)
+
+def show(Config'static cfg): print "debug: {cfg.debug}"
+
+show(APP_CONFIG)
+```
 
 ```rust
 static APP_CONFIG: std::sync::LazyLock<Config> =
@@ -2164,6 +2793,14 @@ this path).
 returning the strong reference or `nil` (`None`) if the object was already
 dropped.
 
+```boring
+let Resource'shared strong = Resource(label = "config.toml")
+let Resource'shared'weak w1 = strong
+
+let r = w1.upgrade()!
+print r.label
+```
+
 ```rust
 let strong: Arc<Resource> = Arc::new(Resource { label: Arc::from("config.toml") });
 let w1: std::sync::Weak<Resource> = Arc::downgrade(&strong);
@@ -2214,6 +2851,11 @@ Primitives (`int`, `uint`, `float`, `bool`) are always `Copy` Rust types — the
 carry no qualifier. `string` always compiles to `Rc<str>` (single-thread) or
 `Arc<str>` (multi-thread).
 
+```boring
+let int x  = 42
+let uint n = 100
+```
+
 ```rust
 let x: isize = 42;
 let n: usize = 100;
@@ -2225,6 +2867,14 @@ let n: usize = 100;
 
 `defer` blocks are hoisted to run just before every return path of the enclosing function,
 in LIFO order:
+
+```boring
+string with_cleanup():
+    var log = ""
+    defer: log = "{log}+closed"
+    log = "open+work"
+    log
+```
 
 ```rust
 fn with_cleanup() -> Arc<str> {
@@ -2242,11 +2892,21 @@ fn with_cleanup() -> Arc<str> {
 
 #### Declaring a `task` function
 
+```boring
+task int fetch(int a, int b): a + b
+```
+
 ```rust
 async fn fetch(a: isize, b: isize) -> isize { a + b }
 ```
 
 #### Spawning a task — `task expr` / `task: expr`
+
+```boring
+let f1 = task fetch(10, 20)
+let f2 = task fetch(99, 1)
+let f3 = task: fetch(1, 2)
+```
 
 ```rust
 let f1 = tokio::spawn(async move { fetch(10, 20).await });
@@ -2255,6 +2915,12 @@ let f3 = tokio::spawn(async move { fetch(1, 2).await });
 ```
 
 #### Detached task — fire and forget
+
+```boring
+task log("hello")
+task log("world")
+print "main done"
+```
 
 ```rust
 tokio::spawn(async move { log("hello").await });  // JoinHandle dropped → detached
@@ -2269,6 +2935,14 @@ println!("main done");
 When `task` is applied to a function declared with `def` (synchronous), the compiler emits
 `tokio::task::spawn_blocking` instead of `tokio::spawn`. No annotation is needed — the
 function's declaration (`task` vs `def`) tells the compiler everything:
+
+```boring
+let f1 = task fetch(url)       # fetch is `task` → tokio::spawn
+let f2 = task compress(data)   # compress is `def` → tokio::task::spawn_blocking
+
+print f1.value
+print f2.value
+```
 
 ```rust
 let f1 = tokio::spawn(async move { fetch(url).await });
@@ -2290,6 +2964,19 @@ is auto-detected and routed to `spawn_blocking` as shown above.
 
 #### Awaiting a future — `.value` and `.wait`
 
+```boring
+task int compute(int n): n * n
+
+def main():
+    let f = task compute(7)
+    let result = f.value
+    print result
+
+    let fn = task notify("ping")
+    fn.wait
+    print "notified"
+```
+
 ```rust
 async fn compute(n: isize) -> isize { n * n }
 
@@ -2307,6 +2994,13 @@ async fn main() {
 
 #### Awaiting with a timeout — `.value(dur)` and `.wait(dur)`
 
+```boring
+let handle = task fetch(url)
+
+let result = handle.value(dur)
+let result = handle.value(inst)
+```
+
 ```rust
 let handle = tokio::spawn(async move { fetch(url).await });
 
@@ -2318,6 +3012,17 @@ let result = tokio::time::timeout_at(inst, handle).await??;
 ```
 
 #### Parallel tasks
+
+```boring
+task int fetch(int a, int b): a + b
+task string greet(string name): "hello, {name}"
+
+def main():
+    let f1 = task fetch(10, 20)
+    let f2 = task greet("world")
+    print f1.value
+    print f2.value
+```
 
 ```rust
 async fn fetch(a: isize, b: isize) -> isize { a + b }
@@ -2336,6 +3041,12 @@ async fn main() {
 
 `main` never needs the `task` qualifier in source — the compiler detects async usage
 automatically and wraps it in `#[tokio::main]` when needed:
+
+```boring
+def main() throws:
+    let f = task fetch(1, 2)
+    print f.value
+```
 
 ```rust
 #[tokio::main]
@@ -2360,6 +3071,16 @@ in Boring source, but the transpiler inserts the equivalent in the generated Rus
 | `T'` (owned)           | Moved into the task; the outer binding is invalidated         |
 | Array / Dict / Set without qualifier | **Blocked** — use `T'shared` or `T'actor` instead |
 
+```boring
+task string transform(string s): "done: {s}"
+
+def main():
+    let label = "hello"
+    let f = task transform(label)
+    print label
+    print f.value
+```
+
 ```rust
 async fn transform(s: &str) -> Arc<str> { Arc::<str>::from(format!("done: {}", s)) }
 
@@ -2377,6 +3098,17 @@ async fn main() {
 
 A method marked `task` takes ownership of the receiver as `Arc<Self>`, so the future can
 safely cross thread boundaries without borrowing:
+
+```boring
+task void run():
+    print "worker {self.name} processing {self.jobs} jobs"
+
+def main():
+    let Worker'shared w = Worker(name = "alice", jobs = 5)
+    let f = task w.run()
+    print w.name
+    f.wait
+```
 
 ```rust
 async fn run(self: Arc<Self>) -> () {
@@ -2404,12 +3136,26 @@ shared access. `T'actor` wraps the value in `Arc<std::sync::Mutex<T>>` and inser
 (for use inside `task` functions) instead uses `Arc<tokio::sync::Mutex<T>>` and inserts
 `.lock().await`, so the lock can be held across `.await` points:
 
+```boring
+mut SharedCount'actor c = SharedCount()
+c.inc()
+c.inc()
+print "count = {c.value}"
+```
+
 ```rust
 let mut c: Arc<std::sync::Mutex<SharedCount>> =
     Arc::new(std::sync::Mutex::new(SharedCount::new()));
 c.lock().unwrap().inc();
 c.lock().unwrap().inc();
 println!("count = {}", c.lock().unwrap().value);
+```
+
+```boring
+mut SharedCount'actor'task c = SharedCount()
+c.inc()
+c.inc()
+print "count = {c.value}"
 ```
 
 ```rust
@@ -2438,6 +3184,13 @@ of type `Arc<tokio::sync::Mutex<SharedCount>>`, and `self.counter.inc()` becomes
 method declaration: `req` methods and field reads lower to `.read()` / `.read().await`
 (shared, concurrent); `def` methods and field writes lower to `.write()` / `.write().await`
 (exclusive):
+
+```boring
+mut Counter'guard'task c = Counter()
+c.inc()
+c.inc()
+print "count = {c.get()}"
+```
 
 ```rust
 let c: Arc<tokio::sync::RwLock<Counter>> =
@@ -2926,6 +3679,14 @@ def main():
 
 Boring's shadowing rules follow the same scoping rules as Rust and translate directly to Rust shadowing:
 
+```boring
+let val = 10
+let val = "toto"
+
+let n = "42"
+let n = n.trim().parse().unwrap_or(0)
+```
+
 ```rust
 let val: isize = 10;
 let val: &str = "toto";
@@ -2966,6 +3727,18 @@ fn longest<'a>(x: &'a str, y: &'a str) -> &'a str {
 
 Boring compiles `transient` fields to Rust's `std::cell::Cell<T>` (for `Copy` types) or `std::cell::RefCell<T>` (for non-`Copy` types):
 
+```boring
+struct TextStats:
+    string text
+    transient int? _length = nil
+
+    req int length():
+        if let cached = self._length: return cached
+        let n = self.text.length
+        self._length = n
+        n
+```
+
 ```rust
 use std::cell::Cell;
 
@@ -2987,6 +3760,10 @@ A `transient` field with a non-`Copy` type (e.g. `string?`) uses `RefCell` in th
 
 `x ?= expr` maps to `x = x.unwrap_or_else(|| expr)`:
 
+```boring
+host ?= "localhost"
+```
+
 ```rust
 host = host.unwrap_or_else(|| Arc::from("localhost"));
 ```
@@ -2997,6 +3774,10 @@ host = host.unwrap_or_else(|| Arc::from("localhost"));
 |---|---|---|
 | Rust | `Cell<T>` / `RefCell<T>` | `std::cell::OnceCell<T>` |
 
+```boring
+lazy let weights = load_weights("model.bin")
+```
+
 ```rust
 let weights: std::cell::OnceCell<Vec<f64>> = std::cell::OnceCell::new();
 weights.get_or_init(|| load_weights("model.bin"));
@@ -3005,6 +3786,10 @@ weights.get_or_init(|| load_weights("model.bin"));
 ### Advanced — Struct spread — `..other`
 
 Translates to Rust's struct update syntax:
+
+```boring
+let prod = Config(host = "prod.example.com", tls = true, ..defaults)
+```
 
 ```rust
 let prod = Config { host: "prod.example.com".to_string(), tls: true, ..defaults.clone() };
@@ -3032,12 +3817,18 @@ const PADDLE_COLOR: Color = Color::srgb(0.3, 0.3, 0.7);
 
 A call that **isn't** on that list falls back to a lazily-initialized `static`, since guessing `const` and being wrong is a `cargo build` error (`E0015`) that only surfaces long after `boring build` already reported success:
 
+```boring
+let PADDLE_SIZE = Point2.new(120.0, 20.0)
+```
 ```rust
 static PADDLE_SIZE: std::sync::LazyLock<Point2> = std::sync::LazyLock::new(|| Point2::new(120.0, 20.0));
 ```
 
 **The trap**: `LazyLock<T>` implements `Deref<Target = T>`, so Rust auto-derefs it for free at a method-call receiver or a `.field` read — `PADDLE_SIZE.x`, `SPAWN_DELAY.as_secs()` work with no changes. It does **not** auto-deref at a struct-literal field value, a by-value function argument, or a return position — those need the exact type `T`, and Rust never inserts a `Deref` coercion for an owned value, only for references. Using the bare identifier there compiles under `boring build` but fails a real `cargo build`:
 
+```boring
+commands.spawn(Sprite(color = PADDLE_SIZE, _))   # fails cargo build without .pointee
+```
 ```rust
 commands.spawn(Sprite { color: PADDLE_SIZE, ..Default::default() });
 //                              ^^^^^^^^^^^ expected `Point2`, found `LazyLock<Point2>`
@@ -3275,6 +4066,16 @@ If you add `Serialize`/`Deserialize`/similar here yourself, you're responsible f
 
 When any enum variant carries an `@error` attribute, the transpiler automatically adds `#[derive(Debug, thiserror::Error)]` to the enum and `thiserror = "1"` to the generated `Cargo.toml`. No `@derive(thiserror::Error)` is needed on the enum itself.
 
+```boring
+enum AppError:
+    @error("file not found: {0}")
+    NotFound(string path)
+    @error("permission denied")
+    Denied
+    @error("io error: {0}")
+    Io(string msg)
+```
+
 ```rust
 #[derive(Debug, thiserror::Error)]
 enum AppError {
@@ -3305,6 +4106,15 @@ Boring's `throw`/`catch` system wraps errors in `BoringError` at runtime. Rust f
 
 ### Advanced — Variadic parameters
 
+```boring
+int sum(int values...):
+    var total = 0
+    for v in values: total += v
+    total
+
+sum(1, 2, 3, 4, 5)
+```
+
 ```rust
 fn sum(values: Vec<isize>) -> isize {
     values.iter().sum()
@@ -3321,6 +4131,20 @@ This section describes the generated Rust representation for Boring's `throw`/`c
 ### Propagation — `BoringError` and `?`
 
 Every `throws` function returns `Result<T, Box<dyn std::error::Error>>`. String-literal throws are wrapped in `BoringError::Str` (zero allocation); interpolated-string throws use `BoringError::String`. The Boring compiler inserts `?` automatically on every call to a `throws` function from inside another `throws` function, so errors propagate up the call stack without explicit forwarding:
+
+```boring
+int parse_int(string s) throws:
+    guard s.length > 0 else throw "empty string"
+    guard let n = s as int else throw "not a number: {s}"
+    n
+
+int double_parse(string s) throws:
+    parse_int(s) * 2
+
+string process(string s) throws:
+    let n = double_parse(s)
+    "result: {n}"
+```
 
 ```rust
 fn parse_int(s: Arc<str>) -> Result<isize, Box<dyn std::error::Error>> {
@@ -3346,6 +4170,16 @@ fn process(s: Arc<str>) -> Result<Arc<str>, Box<dyn std::error::Error>> {
 ### Typed errors — `BoringError::Other` and `TypeId`
 
 When a function declares `throws CalcError`, typed errors are wrapped in `BoringError::Other` with a `TypeId` so `catch CalcError:` can dispatch correctly at the catch site. The return type remains `Result<T, Box<dyn Error>>` in both typed and untyped cases.
+
+```boring
+int checked_divide(int a, int b) throws CalcError:
+    guard b != 0 else throw CalcError.DivByZero
+    guard a / b < 1000000 else throw CalcError.Overflow
+    a / b
+
+let r1 = try checked_divide(10, 2) else -1
+let r2 = try checked_divide(10, 0) else -1
+```
 
 ```rust
 fn checked_divide(a: isize, b: isize) -> Result<isize, Box<dyn std::error::Error>> {
@@ -3425,7 +4259,16 @@ fn risky(as_float: bool) -> Result<(), Box<dyn std::error::Error + Send + Sync>>
 }
 ```
 
-`catch Int8:` / `catch Float32:` each compile to a guard on the `ScalarKind` tag, binding `error` as the real native type (`i8`, `f32`, …) reconstructed from the shared `u128` payload — not a stringified `Arc<str>` the way the untyped `Int`/`Float`/`Bool` fast paths do:
+`catch int8:` / `catch float32:` each compile to a guard on the `ScalarKind` tag, binding `error` as the real native type (`i8`, `f32`, …) reconstructed from the shared `u128` payload — not a stringified `Arc<str>` the way the untyped `Int`/`Float`/`Bool` fast paths do:
+
+```boring
+try:
+    risky(false)
+catch int8 error:
+    ...
+catch float32 error:
+    ...
+```
 
 ```rust
 BoringError::Scalar(ScalarKind::Int8, __bits) => { let error: i8 = __bits as i128 as i8; /* body */ }
@@ -3456,6 +4299,13 @@ Any depth of qualification is supported: `throws a.b.c.Error` → `a::b::c::Erro
 
 Boring supports calling Rust macros directly with `!`. All three call forms (`name!(args)`, `name![args]`, `name!{args}`) are passed through to the generated Rust verbatim:
 
+```boring
+println!("value = {}", 42)
+assert!(2 + 2 == 4)
+assert_eq!(add(2, 3), 5)
+let msg = format!("{} + {} = {}", 1, 2, add(1, 2))
+```
+
 ```rust
 println!("value = {}", 42);
 assert!(2 + 2 == 4);
@@ -3466,6 +4316,14 @@ let msg = format!("{} + {} = {}", 1, 2, add(1, 2));
 ## Advanced — Qualifier parameters in depth
 
 A qualifier-generic struct like `struct Board<'elem>` compiles to one plain, non-generic Rust struct per concrete instance actually used in the program — there is no Rust generic over "plain or locked", so each call is resolved to a specific compiled copy at compile time:
+
+```boring
+struct Board<'elem>:
+    [mut Point'elem] cells
+
+Board<elem'actor>
+Board<elem'inline>
+```
 
 ```rust
 struct Board_actor { cells: Vec<Arc<Mutex<Point>>> }
@@ -3483,6 +4341,10 @@ Checks that depend on the element qualifier (e.g. the "cannot store the `mut` pa
 An ambiguous call (two or more declarations sharing a bare generic method name) falls back to ordinary generic Rust at that call site: `obj.method::<T>(args)`.
 
 Optional chaining through a specialized generic method compiles to:
+
+```boring
+c?.convert<int>(42)
+```
 
 ```rust
 c.clone().map(|mut __v| __v.convert_int(42))
@@ -3646,6 +4508,13 @@ When `--mode managed` and `--sanitize` are both active, the generated `.cargo/co
 
 An inline `__boring_instrument` module is prepended to the Rust output. Every function body receives a `Span` guard:
 
+```boring
+int add(int a, int b): a + b
+
+struct Greeter:
+    req string hello(): ...
+```
+
 ```rust
 fn add(a: isize, b: isize) -> isize {
     let _boring_span = __boring_instrument::Span::enter("add");
@@ -3660,6 +4529,11 @@ impl Greeter {
 ```
 
 `Span` fires on normal return, early return, and panic unwind alike, by virtue of being a Rust `Drop` guard. `main` additionally receives a `DumpGuard` that flushes results to disk even when a panic propagates to the top level:
+
+```boring
+def main():
+    ...
+```
 
 ```rust
 fn main() {
@@ -3714,6 +4588,15 @@ Readers who want the exact Rust/WGSL/CUDA-C/HIP/MSL types and generated code beh
 
 Following the `RealNetworkClient`/`UserRepository` example in book.md §1–§3, assuming `networkClient()` is `@provide` + `@singleton`:
 
+```boring
+@provide @singleton
+NetworkClient networkClient():
+    RealNetworkClient()
+
+struct UserRepository:
+    @inject NetworkClient client
+```
+
 ```rust
 static NETWORK_CLIENT: std::sync::LazyLock<Arc<dyn NetworkClient>> =
     std::sync::LazyLock::new(|| Arc::new(RealNetworkClient::new(/* logger resolved here */)) as Arc<dyn NetworkClient>);
@@ -3767,6 +4650,12 @@ Boring methods and fields use `camelCase` by convention (`justPressed(...)`, `de
 ### `@game` — generated application bootstrap
 
 `@game` on a `data`/`struct` synthesizes the application's entry point:
+
+```boring
+@game
+struct Pong:
+    ...
+```
 
 ```rust
 pub fn build_app() -> App {

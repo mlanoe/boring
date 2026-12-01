@@ -373,6 +373,13 @@ def convert(md: str) -> str:
             i += 1
             continue
 
+        # HTML / XML comment (strip from rendered output)
+        if line.lstrip().startswith('<!--'):
+            while i < len(lines) and '-->' not in lines[i]:
+                i += 1
+            i += 1
+            continue
+
         # Paragraph
         para = [line]
         i += 1

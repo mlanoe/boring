@@ -129,7 +129,6 @@ li { margin-bottom: 0.3rem; }
 <p>Boring transpiles to Rust. This document is the companion reference for readers who want to know exactly what Rust code a given Boring construct produces — the generated-code listings, the exact Rust type behind each ownership qualifier and built-in type, native/Rust interop (<code>boring.toml</code> tables for external crates), and other compiler-internals detail.</p>
 <p>If you&#x27;re learning Boring as a language, you don&#x27;t need this document — see <strong><a href="book.html">book.md</a></strong>, the Boring language reference, which covers syntax and semantics without assuming any Rust background. This document assumes you&#x27;ve read (or are reading alongside) the matching chapter there, and organizes its material in roughly the same order.</p>
 <hr>
-<p>&lt;!-- Extracted from docs/book.md lines 1-382 (Getting Started; Variables and Mutability through Move semantics). --&gt;</p>
 <h2 id="1-getting-started--rust-mapping">1. Getting Started — Rust mapping</h2>
 <h3 id="hello-world">Hello, World</h3>
 <div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>print <span class="s">"Hello, World!"</span></code></pre></div>
@@ -175,7 +174,6 @@ print v</code></pre></div>
     v = <span class="s">&quot;small&quot;</span>;
 }</code></pre></div>
 <hr>
-<p>&lt;!-- Extracted from book.md group 02 (Data Types / Collections, original lines 382-1267) --&gt;</p>
 <h2 id="scalars--rust-types">Scalars → Rust types</h2>
 <h3 id="scalar-types">Scalar types</h3>
 <table><thead><tr><th>Boring</th><th>Rust</th><th>Notes</th></tr></thead><tbody><tr><td><code>int</code></td><td><code>isize</code></td><td>pointer-width signed integer</td></tr><tr><td><code>uint</code></td><td><code>usize</code></td><td>pointer-width unsigned integer</td></tr><tr><td><code>int8</code></td><td><code>i8</code></td><td>8-bit signed integer</td></tr><tr><td><code>int16</code></td><td><code>i16</code></td><td>16-bit signed integer</td></tr><tr><td><code>int32</code></td><td><code>i32</code></td><td>32-bit signed integer</td></tr><tr><td><code>int64</code></td><td><code>i64</code></td><td>64-bit signed integer</td></tr><tr><td><code>int128</code></td><td><code>i128</code></td><td>128-bit signed integer</td></tr><tr><td><code>uint8</code></td><td><code>u8</code></td><td>8-bit unsigned integer</td></tr><tr><td><code>uint16</code></td><td><code>u16</code></td><td>16-bit unsigned integer</td></tr><tr><td><code>uint32</code></td><td><code>u32</code></td><td>32-bit unsigned integer</td></tr><tr><td><code>uint64</code></td><td><code>u64</code></td><td>64-bit unsigned integer</td></tr><tr><td><code>uint128</code></td><td><code>u128</code></td><td>128-bit unsigned integer</td></tr><tr><td><code>float16</code></td><td><code>half::f16</code></td><td>16-bit IEEE 754 floating-point (needs the <code>half</code> crate; <code>f16</code> is an alias)</td></tr><tr><td><code>float32</code></td><td><code>f32</code></td><td>32-bit floating-point</td></tr><tr><td><code>float64</code></td><td><code>f64</code></td><td>64-bit floating-point (<code>float</code> is a pure alias of this)</td></tr><tr><td><code>bool</code></td><td><code>bool</code></td><td><code>true</code> / <code>false</code></td></tr><tr><td><code>string</code></td><td><code>&amp;str</code> (literal) / <code>Rc&lt;str&gt;</code> · <code>Arc&lt;str&gt;</code> (stored/computed)</td><td>Literals stay <code>&amp;str</code>; the transpiler promotes to <code>Rc&lt;str&gt;</code> (single-thread) or <code>Arc&lt;str&gt;</code> (multi-thread) when the context requires it</td></tr></tbody></table>
@@ -185,39 +183,68 @@ print v</code></pre></div>
 <p>The mode is inferred by the transpiler from usage context; there is no explicit qualifier to force it. String literals stay as <code>&amp;str</code>; the transpiler promotes them to <code>Rc&lt;str&gt;</code> (single-thread) or <code>Arc&lt;str&gt;</code> (multi-thread) when the context requires it (storage in a variable, field, collection, or concatenation). See the &quot;Advanced — Strings&quot; subsection of this document for the known gap around string literals passed directly as arguments to external-type methods.</p>
 <h2 id="strings--generated-code">Strings — generated code</h2>
 <h3 id="string-interpolation">String interpolation</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> name = <span class="s">"Alice"</span>
+<span class="kw">let</span> age  = <span class="nb">30</span>
+print <span class="s">"Name: <span class="si">{name}</span>, Age: <span class="si">{age}</span>"</span>
+print <span class="s">"Next year: <span class="si">{age + 1}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="fm">println!</span>(<span class="s">&quot;Name: {}, Age: {}&quot;</span>, name, age);
 <span class="fm">println!</span>(<span class="s">&quot;Next year: {}&quot;</span>, age + <span class="nb">1</span>);</code></pre></div>
 <p>A hole whose type the transpiler cannot resolve falls back to Rust&#x27;s <code>{:?}</code> debug formatting (strings quoted).</p>
 <h3 id="multi-line-strings">Multi-line strings — <code>&quot;&quot;&quot;...&quot;&quot;&quot;</code></h3>
 <p>Triple strings are expanded at lex time; the emitted Rust uses a regular string with <code>\n</code> for newlines and <code>format!</code> for interpolation:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> sql = <span class="s">""</span><span class="s">"
+    SELECT *
+    FROM users
+    WHERE age &gt; 18
+    "</span><span class="s">""</span>
+
+<span class="kw">let</span> <span class="kw">query</span> = <span class="s">""</span><span class="s">"
+    SELECT *
+    FROM <span class="si">{table}</span>
+    LIMIT <span class="si">{limit}</span>
+    "</span><span class="s">""</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> sql = <span class="fm">format!</span>(<span class="s">&quot;SELECT *\nFROM users\nWHERE age &gt; 18\n&quot;</span>);
 <span class="kw">let</span> query = <span class="fm">format!</span>(<span class="s">&quot;SELECT *\nFROM {}\nLIMIT {}\n&quot;</span>, table, limit);</code></pre></div>
 <h3 id="raw-strings">Raw strings — <code>&#x27;&#x27;&#x27;...&#x27;&#x27;&#x27;</code></h3>
 <p>An ordinary string literal with the content escaped (no <code>format!</code>), identical to what a <code>&quot;...&quot;</code> literal with no holes produces:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> body = <span class="lf">&#x27;</span><span class="lf">&#x27;</span>&#x27;{<span class="s">"name"</span>: <span class="s">"Alice"</span>, <span class="s">"tags"</span>: [<span class="s">"a"</span>, <span class="s">"b"</span>]}<span class="lf">&#x27;</span><span class="lf">&#x27;</span>&#x27;</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> body: <span class="kw">Arc</span>&lt;str&gt; = <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(<span class="s">&quot;{\&quot;name\&quot;: \&quot;Alice\&quot;, \&quot;tags\&quot;: [\&quot;a\&quot;, \&quot;b\&quot;]}&quot;</span>);</code></pre></div>
 <h3 id="interpolation"><code>$</code> interpolation — <code>$&quot;...&quot;</code> / <code>$&quot;&quot;&quot;...&quot;&quot;&quot;</code></h3>
 <p>Rewritten to the regular interpolation form before parsing, so it produces the same <code>format!</code> call as the equivalent <code>&quot;...&quot;</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> body = $<span class="s">"<span class="si">{\&quot;name\&quot;: \&quot;{name}\&quot;, \&quot;age\&quot;: {age}, \&quot;tags\&quot;: [\&quot;a\&quot;, \&quot;b\&quot;]}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> body = <span class="fm">format!</span>(<span class="s">&quot;{{\&quot;name\&quot;: \&quot;{}\&quot;, \&quot;age\&quot;: {}, \&quot;tags\&quot;: [\&quot;a\&quot;, \&quot;b\&quot;]}}&quot;</span>, name, age);</code></pre></div>
 <h2 id="tuples--generated-code">Tuples — generated code</h2>
 <p>Tuple literal and index access:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> t = (<span class="nb">42</span>, <span class="s">"hello"</span>)
+<span class="kw">let</span> a = t.<span class="nb">0</span>
+<span class="kw">let</span> b = t.<span class="nb">1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> t = (<span class="nb">42i</span>size, <span class="kw">Arc</span>::<span class="fn">from</span>(<span class="s">&quot;hello&quot;</span>));
 <span class="kw">let</span> a = t.<span class="nb">0</span>;
 <span class="kw">let</span> b = t.<span class="nb">1</span>;</code></pre></div>
 <p>Typed tuple variable:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> (<span class="kt">int</span>, <span class="kt">string</span>) t = (<span class="nb">0</span>, <span class="s">"hello"</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> t: (isize, <span class="kw">Arc</span>&lt;str&gt;) = (<span class="nb">0i</span>size, <span class="kw">Arc</span>::<span class="fn">from</span>(<span class="s">&quot;hello&quot;</span>));</code></pre></div>
 <p>Destructuring:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> (a, b) = t</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> (a, b) = t;   <span class="co">// types inferred from tuple</span></code></pre></div>
 <p>Tuple return type:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>(<span class="kt">int</span>, <span class="kt">int</span>) <span class="fn">minmax</span>([<span class="kt">int</span>] nums):
+    (nums[<span class="nb">0</span>], nums[<span class="nb">1</span>])</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">minmax</span>(nums: <span class="kw">Vec</span>&lt;isize&gt;) -&gt; (isize, isize) {
     (nums[<span class="nb">0</span>].<span class="fn">clone</span>(), nums[<span class="nb">1</span>].<span class="fn">clone</span>())
 }</code></pre></div>
 <p><code>map</code> works correctly for heterogeneous tuples because Rust infers the result type of each slot independently:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> (x1, x2) = points.<span class="fn">map</span>(:x)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> (x1, x2) = {
     <span class="kw">let</span> __t = points;
     ({ <span class="kw">let</span> __x = __t.<span class="nb">0.</span><span class="fn">clone</span>(); __x.x }, { <span class="kw">let</span> __x = __t.<span class="nb">1.</span><span class="fn">clone</span>(); __x.x },)
 };</code></pre></div>
 <h2 id="type-casting-and-equality--generated-code">Type casting and equality — generated code</h2>
 <h3 id="type-casting--as">Type casting — <code>as</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> n    = <span class="s">"42"</span> <span class="kw">as</span> <span class="kt">int</span>
+<span class="kw">let</span> f    = <span class="nb">42</span> <span class="kw">as</span> <span class="kt">float</span>
+<span class="kw">let</span> s    = <span class="nb">3</span> <span class="kw">as</span> <span class="kt">string</span>
+<span class="kw">let</span> safe = (<span class="s">"42"</span> <span class="kw">as</span> <span class="kt">int</span>) <span class="kw">else</span> <span class="nb">-1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> n: <span class="kw">Option</span>&lt;isize&gt; = <span class="s">&quot;42&quot;</span>.<span class="fn">parse</span>().<span class="fn">ok</span>();
 <span class="kw">let</span> f = <span class="nb">42i</span>size <span class="kw">as</span> f64;
 <span class="kw">let</span> s = <span class="nb">3i</span>size.<span class="fn">to_string</span>();
@@ -225,10 +252,13 @@ print v</code></pre></div>
 <h3 id="reference-identity">Reference identity — <code>===</code></h3>
 <p><code>==</code> on structs matches the derived Rust <code>PartialEq</code>; a user-defined <code>eq</code> takes precedence. In <code>boring run</code>, a struct whose Rust derive would drop <code>PartialEq</code> (<code>&#x27;actor</code>/<code>&#x27;guard</code>/<code>dyn</code>/<code>Fn</code> fields) is still compared field by field, so behavior matches what <code>boring build</code>&#x27;s generated Rust does (which cannot rely on <code>#[derive(PartialEq)]</code> for those fields and instead emits field-by-field comparison logic).</p>
 <p>Assignment of a <code>&#x27;shared</code>/<code>&#x27;actor</code>/<code>&#x27;guard</code>-qualified value is an implicit <code>Rc</code>/<code>Arc</code> clone (reference count increment), never a deep copy.</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>a === b</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">Arc</span>::<span class="fn">ptr_eq</span>(&amp;a, &amp;b)   <span class="co">// T&#x27;shared objects (multi-thread)</span>
 <span class="kw">Rc</span>::<span class="fn">ptr_eq</span>(&amp;a, &amp;b)    <span class="co">// T&#x27;shared objects (single-thread)</span></code></pre></div>
 <h2 id="collections--rust-types">Collections → Rust types</h2>
 <h3 id="arrays--t">Arrays — <code>[T]</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> numbers = [<span class="nb">1</span>, <span class="nb">2</span>, <span class="nb">3</span>, <span class="nb">4</span>, <span class="nb">5</span>]
+<span class="kw">let</span> [<span class="kt">int</span>] empty = []</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> numbers: <span class="kw">Vec</span>&lt;isize&gt; = <span class="fm">vec!</span>[<span class="nb">1</span>, <span class="nb">2</span>, <span class="nb">3</span>, <span class="nb">4</span>, <span class="nb">5</span>];
 <span class="kw">let</span> empty: <span class="kw">Vec</span>&lt;isize&gt; = <span class="kw">Vec</span>::<span class="fn">new</span>();</code></pre></div>
 <h4 id="boring-run-memory-note--uint8"><code>boring run</code> memory note — <code>[uint8]</code></h4>
@@ -242,13 +272,22 @@ print v</code></pre></div>
 <ul><li><em>A Rust generic over the element handle</em> (<code>struct Board&lt;H&gt; { cells: Vec&lt;H&gt; }</code>, <code>H = Point</code> or <code>Arc&lt;Mutex&lt;Point&gt;&gt;</code>, behind a trait). Not adopted: Rust cannot abstract over &quot;plain or locked&quot;, so every field access, method call and literal would go through a <code>with(|p| ..)</code> closure, which makes the generated Rust unreadable and lets the copy/alias semantics diverge between the two instantiations.</li><li><em>Monomorphization on the Boring side</em> (a specialised copy per choice, reusing the turbofish monomorphization). <strong>Adopted</strong>: this is what a qualifier parameter does (<code>Board_actor</code>, <code>Board_inline</code>, see &quot;Qualifier parameters&quot;), with the choice written, or inferred at the construction from written evidence. The two copies are distinct types, so a function that wants to stay open over the choice declares a qualifier parameter of its own.</li></ul>
 <p>On <code>--target metal|cuda|rocm</code> the kernel-file host emitters resolve a collection field against the receiver&#x27;s struct (<code>b.items</code> is looked up as <code>(B, items)</code>), so two structs may declare a same-named field with different qualifiers.</p>
 <h4 id="array-fill-and-comprehension">Array fill and comprehension</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> zeros   = [<span class="nb">0</span> <span class="kw">for</span> ..&lt;<span class="nb">10</span>]
+<span class="kw">let</span> squares = [i * i <span class="kw">for</span> i <span class="kw">in</span> ..&lt;<span class="nb">5</span>]</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> zeros: <span class="kw">Vec</span>&lt;isize&gt;   = <span class="fm">vec!</span>[<span class="nb">0i</span>size; <span class="nb">10</span>];
 <span class="kw">let</span> squares: <span class="kw">Vec</span>&lt;isize&gt; = (<span class="nb">0..5i</span>size).<span class="fn">map</span>(|i| i * i).<span class="fn">collect</span>();</code></pre></div>
 <h4 id="fixed-size-arrays--t-n">Fixed-size arrays — <code>[T, N]</code></h4>
 <p>Analogous to Rust&#x27;s <code>[T; N]</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> [<span class="kt">float</span>, <span class="nb">4</span>] v = [<span class="nb">1.0</span>, <span class="nb">2.0</span>, <span class="nb">3.0</span>, <span class="nb">4.0</span>]
+<span class="kw">let</span> [<span class="kt">int</span>, <span class="nb">3</span>]   z = [<span class="nb">0</span> <span class="kw">for</span> ..&lt;<span class="nb">3</span>]</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> v: [f64; <span class="nb">4</span>] = [<span class="nb">1.0</span>, <span class="nb">2.0</span>, <span class="nb">3.0</span>, <span class="nb">4.0</span>];
 <span class="kw">let</span> z: [isize; <span class="nb">3</span>] = [<span class="nb">0i</span>size; <span class="nb">3</span>];</code></pre></div>
 <h4 id="array-slicing">Array slicing</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> b = a[<span class="nb">1..</span>&lt;<span class="nb">3</span>]
+<span class="kw">let</span> c = a[..&lt;<span class="nb">3</span>]
+<span class="kw">let</span> d = a[<span class="nb">2..</span>]
+<span class="kw">let</span> e = a[..]
+<span class="kw">let</span> f = a[<span class="nb">1..</span>=<span class="nb">3</span>]</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> b = a[<span class="nb">1..3</span>].<span class="fn">to_vec</span>();
 <span class="kw">let</span> c = a[..<span class="nb">3</span>].<span class="fn">to_vec</span>();
 <span class="kw">let</span> d = a[<span class="nb">2..</span>].<span class="fn">to_vec</span>();
@@ -257,12 +296,16 @@ print v</code></pre></div>
 <h4 id="array-methods">Array methods</h4>
 <table><thead><tr><th>Boring</th><th>Rust</th></tr></thead><tbody><tr><td><code>arr.length</code></td><td><code>arr.len()</code></td></tr><tr><td><code>arr.first()</code></td><td><code>arr.first().cloned()</code></td></tr><tr><td><code>arr.last()</code></td><td><code>arr.last().cloned()</code></td></tr><tr><td><code>arr.push(v)</code></td><td><code>arr.push(v)</code></td></tr><tr><td><code>arr.pop()</code></td><td><code>arr.pop()</code></td></tr><tr><td><code>arr.append(other)</code></td><td><code>arr.extend(other)</code></td></tr><tr><td><code>arr.insert(i, v)</code></td><td><code>arr.insert(i, v)</code></td></tr><tr><td><code>arr.remove(i)</code></td><td><code>arr.remove(i)</code></td></tr><tr><td><code>arr.drain(a..&lt;b)</code></td><td><code>arr.drain(a..b).collect::&lt;Vec&lt;_&gt;&gt;()</code> — removes the range, returns the removed elements</td></tr><tr><td><code>arr.contains(v)</code></td><td><code>arr.contains(&amp;v)</code></td></tr><tr><td><code>arr.sort()</code></td><td><code>arr.sort()</code></td></tr><tr><td><code>arr.reverse()</code></td><td><code>arr.reverse()</code></td></tr><tr><td><code>arr.shuffle()</code></td><td>in-place Fisher–Yates shuffle on a built-in generator (no <code>rand</code> dependency); a different order on every call</td></tr><tr><td><code>arr.map((x): expr)</code></td><td><code>arr.iter().map(|x| expr).collect()</code></td></tr><tr><td><code>arr.filter((x): cond)</code></td><td><code>arr.iter().filter(|x| cond).cloned().collect()</code></td></tr><tr><td><code>arr.reduce(init, (a,b): expr)</code></td><td><code>arr.iter().fold(init, |a,b| expr)</code></td></tr><tr><td><code>arr.any((x): cond)</code></td><td><code>arr.iter().any(|x| cond)</code></td></tr><tr><td><code>arr.all((x): cond)</code></td><td><code>arr.iter().all(|x| cond)</code></td></tr><tr><td><code>arr.join(sep)</code></td><td><code>arr.join(sep)</code></td></tr><tr><td><code>arr.flat()</code></td><td><code>arr.concat()</code></td></tr><tr><td><code>arr.isEmpty()</code></td><td><code>arr.is_empty()</code></td></tr><tr><td><code>iter.collect()</code></td><td><code>.collect::&lt;Vec&lt;_&gt;&gt;()</code> — materializes an iterator or collection query into an array</td></tr></tbody></table>
 <h3 id="dictionaries--kv">Dictionaries — <code>{K=V}</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> {<span class="kt">string</span>=<span class="kt">int</span>} scores = {<span class="s">"Alice"</span> = <span class="nb">90</span>, <span class="s">"Bob"</span> = <span class="nb">85</span>}
+<span class="kw">let</span> {<span class="kt">int</span>=<span class="kt">int</span>} empty_map = {=}</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> scores: <span class="kw">HashMap</span>&lt;<span class="kw">Arc</span>&lt;str&gt;, isize&gt; = <span class="kw">HashMap</span>::<span class="fn">from</span>([...]); <span class="co">// literals coerced via .to_arc()</span>
 <span class="kw">let</span> empty_map: <span class="kw">HashMap</span>&lt;isize, isize&gt; = <span class="kw">HashMap</span>::<span class="fn">new</span>();</code></pre></div>
 <p><strong>Pointer qualifiers on the element of a literal — exact Rust wrappers.</strong> The qualifier written on an element/value/slot type (<code>&#x27;actor</code>, <code>&#x27;guard</code>, <code>&#x27;shared</code>, <code>&#x27;owned</code>, <code>&#x27;inline</code>) picks the Rust wrapper used to build each element: <code>Arc&lt;Mutex&lt;T&gt;&gt;</code> for <code>&#x27;actor</code>, <code>Arc&lt;RwLock&lt;T&gt;&gt;</code> for <code>&#x27;guard</code>, <code>Arc&lt;T&gt;</code> for <code>&#x27;shared</code>, <code>Box&lt;T&gt;</code> for <code>&#x27;owned</code>, or the bare <code>T</code> for <code>&#x27;inline</code> (<code>Rc</code>-based equivalents in single-thread mode). A field that already is a lock handle of the same flavour is shared (cloned as a handle) into the collection rather than rebuilt. <code>Eq</code>/<code>Hash</code> are required on <code>T</code> for <code>[T&#x27;inline]</code>, <code>&#x27;shared</code> and strict-mode <code>&#x27;owned</code> sets, since <code>HashSet</code>&#x27;s bucket implementation needs them; add <code>#derive(Eq, Hash)</code> when they aren&#x27;t automatically derived.</p>
 <h4 id="dictionary-methods">Dictionary methods</h4>
 <table><thead><tr><th>Boring</th><th>Rust</th></tr></thead><tbody><tr><td><code>d.keys()</code></td><td><code>d.keys().cloned().collect()</code></td></tr><tr><td><code>d.values()</code></td><td><code>d.values().cloned().collect()</code></td></tr><tr><td><code>d.contains(k)</code></td><td><code>d.contains_key(&amp;k)</code></td></tr><tr><td><code>d.remove(k)</code></td><td><code>d.remove(&amp;k)</code></td></tr><tr><td><code>d.length</code></td><td><code>d.len()</code></td></tr><tr><td><code>d.isEmpty()</code></td><td><code>d.is_empty()</code></td></tr><tr><td><code>d.map((k,v): expr)</code></td><td><code>d.iter().map(|(k,v)| expr).collect()</code></td></tr><tr><td><code>d.filter((k,v): cond)</code></td><td><code>d.into_iter().filter(|(k,v)| cond).collect()</code></td></tr></tbody></table>
 <h3 id="sets--t">Sets — <code>{T}</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> {<span class="kt">int</span>} unique = {<span class="nb">1</span>, <span class="nb">2</span>, <span class="nb">3</span>}
+<span class="kw">let</span> {<span class="kt">int</span>} empty_set = {}</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> unique: <span class="kw">HashSet</span>&lt;isize&gt; = <span class="kw">HashSet</span>::<span class="fn">from</span>([<span class="nb">1</span>, <span class="nb">2</span>, <span class="nb">3</span>]);
 <span class="kw">let</span> empty_set: <span class="kw">HashSet</span>&lt;isize&gt; = <span class="kw">HashSet</span>::<span class="fn">new</span>();</code></pre></div>
 <p><code>{mut T}</code> (element-<code>mut</code> on a set) is rejected outright — not a Boring design choice, a hard Rust limitation: <code>HashSet&lt;T&gt;</code> deliberately exposes no mutable element access at all (no <code>iter_mut()</code>, no <code>get_mut()</code>), because mutating an element in place could change its <code>Hash</code>/<code>Eq</code> behavior and silently corrupt the set&#x27;s buckets. <code>mut {T}</code> (mutable on the <em>set itself</em> — structural <code>add</code>/<code>remove</code>) is unaffected and works normally.</p>
@@ -273,6 +316,10 @@ print v</code></pre></div>
 <table><thead><tr><th>Boring</th><th>Rust</th></tr></thead><tbody><tr><td><code>s.contains(v)</code></td><td><code>s.contains(&amp;v)</code></td></tr><tr><td><code>s.add(v)</code></td><td><code>s.insert(v)</code></td></tr><tr><td><code>s.remove(v)</code></td><td><code>s.remove(&amp;v)</code></td></tr><tr><td><code>s.length</code></td><td><code>s.len()</code></td></tr><tr><td><code>s.isEmpty()</code></td><td><code>s.is_empty()</code></td></tr></tbody></table>
 <h3 id="index--opaque-collection-cursor">Index — opaque collection cursor</h3>
 <p>The transpiler emits <code>BoringArrayIndex</code>, <code>BoringDictIndex</code>, and <code>BoringSetIndex</code> extension traits in the preamble:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">var</span> i = nums.<span class="fn">firstIndex</span>()
+<span class="kw">while</span> <span class="kw">let</span> idx = i:
+    print <span class="s">"<span class="si">{nums[idx]}</span>"</span>
+    i = nums.<span class="fn">nextIndex</span>(idx)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="co">// arrays / sets → Option&lt;usize&gt;; dicts → Option&lt;K&gt;</span>
 <span class="kw">let</span> <span class="kw">mut</span> i = nums.<span class="fn">boring_first_index</span>();
 <span class="kw">while</span> <span class="kw">let</span> <span class="kw">Some</span>(idx) = i {
@@ -283,30 +330,61 @@ print v</code></pre></div>
 <hr>
 <h2 id="5-functions">5. Functions</h2>
 <h3 id="basic-definition">Basic definition</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">add</span>(<span class="kt">int</span> a, <span class="kt">int</span> b):
+    a + b</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">add</span>(a: isize, b: isize) -&gt; isize {
     a + b
 }</code></pre></div>
 <h3 id="the-def-keyword-is-optional">The <code>def</code> keyword is optional</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">def</span> <span class="fn">greet</span>(<span class="kt">string</span> name):
+    print <span class="s">"Hello, <span class="si">{name}</span>!"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">greet</span>(name: &amp;str) {
     <span class="fm">println!</span>(<span class="s">&quot;Hello, {}!&quot;</span>, name);
 }</code></pre></div>
 <p>Collection-returning functions:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>[<span class="kt">int</span>] <span class="fn">first_n</span>(<span class="kt">int</span> n):
+    <span class="kw">mut</span> result = []
+    <span class="kw">for</span> i <span class="kw">in</span> <span class="nb">1..</span>=n: result.<span class="fn">push</span>(i)
+    result
+
+{<span class="kt">int</span>} <span class="fn">unique_squares</span>():
+    {<span class="nb">1</span>, <span class="nb">4</span>, <span class="nb">9</span>, <span class="nb">4</span>, <span class="nb">1</span>}
+
+{<span class="kt">string</span>=<span class="kt">int</span>} <span class="fn">char_count</span>(<span class="kt">string</span> s):
+    <span class="kw">mut</span> counts = {=}
+    <span class="kw">for</span> ch <span class="kw">in</span> s.<span class="fn">chars</span>():
+        counts[ch] = (counts[ch] <span class="kw">else</span> <span class="nb">0</span>) + <span class="nb">1</span>
+    counts</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">first_n</span>(n: isize) -&gt; <span class="kw">Vec</span>&lt;isize&gt; { (<span class="nb">1..</span>=n).<span class="fn">collect</span>() }
 <span class="kw">fn</span> <span class="fn">unique_squares</span>() -&gt; std::collections::<span class="kw">HashSet</span>&lt;isize&gt; { [<span class="nb">1</span>,<span class="nb">4</span>,<span class="nb">9</span>].<span class="fn">into</span>() }
 <span class="kw">fn</span> <span class="fn">char_count</span>(s: &amp;str) -&gt; std::collections::<span class="kw">HashMap</span>&lt;<span class="kw">Arc</span>&lt;str&gt;, isize&gt; { ... }</code></pre></div>
 <h3 id="void-functions"><code>void</code> functions</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">def</span> <span class="fn">greet</span>(<span class="kt">string</span> name):
+    print <span class="s">"Hello, <span class="si">{name}</span>!"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">greet</span>(name: &amp;str) {
     <span class="fm">println!</span>(<span class="s">&quot;Hello, {}!&quot;</span>, name);
 }</code></pre></div>
 <h3 id="default-parameters">Default parameters</h3>
 <p>Default values are inlined at call sites:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">string</span> <span class="fn">say</span>(<span class="kt">string</span> msg = <span class="s">"hi"</span>):
+    msg</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">say</span>(msg: &amp;str) -&gt; <span class="kw">Arc</span>&lt;str&gt; { <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(msg.<span class="fn">to_string</span>()) }</code></pre></div>
 <h3 id="labeled-arguments">Labeled arguments</h3>
 <p>Rust has no labeled arguments — keyword-argument crates simulate them. Boring compiles a labeled call to a positional one, reordered into declaration order:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="fn">greet</span>(<span class="s">"Alice"</span>, <span class="s">"Hello"</span>)
+<span class="fn">greet</span>(greeting = <span class="s">"Hi"</span>, name = <span class="s">"Bob"</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="fn">greet</span>(<span class="s">&quot;Alice&quot;</span>.<span class="fn">into</span>(), <span class="s">&quot;Hello&quot;</span>.<span class="fn">into</span>())
 <span class="fn">greet</span>(<span class="s">&quot;Bob&quot;</span>.<span class="fn">into</span>(), <span class="s">&quot;Hi&quot;</span>.<span class="fn">into</span>())   <span class="co">// reordered to declaration order</span></code></pre></div>
 <h3 id="pass-by-reference--automatic">Pass-by-reference — automatic</h3>
 <p>Structs, enums, arrays, dicts, and sets are passed by reference: the transpiler injects <code>&amp;</code> automatically at both the parameter type and the call site.</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">float</span> <span class="fn">length</span>(Point p):
+    p.x * p.x + p.y * p.y
+
+<span class="kw">def</span> <span class="fn">print_points</span>(Point a, Point b):
+    ...
+
+<span class="fn">length</span>(p)
+<span class="fn">print_points</span>(p, q)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">length</span>(p: &amp;<span class="kt">Point</span>) -&gt; f64 { p.x * p.x + p.y * p.y }
 <span class="kw">fn</span> <span class="fn">print_points</span>(a: &amp;<span class="kt">Point</span>, b: &amp;<span class="kt">Point</span>) { ... }
 
@@ -315,6 +393,12 @@ print v</code></pre></div>
 <p>Primitive types (<code>int</code>, <code>float</code>, <code>bool</code>, <code>uint</code>) map to Rust&#x27;s <code>Copy</code> scalar types (<code>isize</code>, <code>f64</code>, <code>bool</code>, <code>usize</code>), so they are always passed by value with no indirection.</p>
 <h3 id="mutable-parameters--var">Mutable parameters — <code>var</code></h3>
 <p>A <code>var</code> parameter is passed by <code>&amp;mut</code> — changes to the parameter are visible at the call site through the pointer:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">def</span> <span class="fn">add_one</span>(<span class="kw">var</span> <span class="kt">int</span> x):
+    x += <span class="nb">1</span>
+
+<span class="kw">var</span> n = <span class="nb">5</span>
+<span class="fn">add_one</span>(n)
+print n   <span class="co"># 6</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">add_one</span>(x: &amp;<span class="kw">mut</span> isize) { *x += <span class="nb">1</span>; }
 <span class="kw">let</span> <span class="kw">mut</span> n = <span class="nb">5i</span>size;
 <span class="fn">add_one</span>(&amp;<span class="kw">mut</span> n);
@@ -326,6 +410,12 @@ print v</code></pre></div>
 <p><strong>Qualified-member stores.</strong> Storing a plain (unqualified) value into a <code>&#x27;owned</code>/<code>&#x27;shared</code>/<code>&#x27;actor</code> member wraps it in that qualifier&#x27;s pointer type at the store site: <code>Box::new(..)</code> for <code>&#x27;owned</code>, <code>Rc::new(..)</code> / <code>Arc::new(..)</code> for <code>&#x27;shared</code>, <code>Rc::new(RefCell::new(..))</code> / <code>Arc::new(Mutex::new(..))</code> for <code>&#x27;actor</code>. A value that is already qualified is moved/cloned as a handle, never wrapped twice.</p>
 <p><strong>Managed-mode <code>&#x27;owned</code> element reads.</strong> In managed mode, <code>let q = coll[i]</code> over a <code>[T&#x27;owned]</code> element is meant to bind like strict mode&#x27;s <code>Box&lt;T&gt;</code> — an independent copy, not a shared handle — though the interpreter (<code>boring run</code>) currently aliases it instead of copying, so a write through <code>q</code> can disagree with <code>boring build</code> output until that gap is closed.</p>
 <p><strong>Collection <code>mut</code> parameters.</strong> <code>mut [uint8] b</code> transpiles to a <code>&amp;mut Vec&lt;u8&gt;</code> parameter; the call site passes <code>&amp;mut buf</code>, never cloned or moved:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">def</span> <span class="fn">fill</span>(<span class="kw">mut</span> [<span class="kt">uint8</span>] b): b[<span class="nb">0</span>] = <span class="nb">7</span> <span class="kw">as</span> <span class="kt">uint8</span>
+
+<span class="kw">def</span> <span class="fn">main</span>():
+    <span class="kw">mut</span> [<span class="kt">uint8</span>] buf = [<span class="nb">0</span> <span class="kw">as</span> <span class="kt">uint8</span> <span class="kw">for</span> i <span class="kw">in</span> <span class="nb">0..</span>&lt;<span class="nb">4</span>]
+    <span class="fn">fill</span>(buf)
+    print buf[<span class="nb">0</span>]    <span class="co"># 7</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">fill</span>(b: &amp;<span class="kw">mut</span> <span class="kw">Vec</span>&lt;u8&gt;) { b[<span class="nb">0</span>] = <span class="nb">7u8</span>; }
 
 <span class="kw">fn</span> <span class="fn">main</span>() {
@@ -335,33 +425,53 @@ print v</code></pre></div>
 }</code></pre></div>
 <h3 id="function-overloading">Function overloading</h3>
 <p>The transpiler mangles names with the parameter types, and resolves overloaded call sites statically at compile time:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">string</span> <span class="fn">describe</span>(<span class="kt">int</span> n):    <span class="s">"number: <span class="si">{n}</span>"</span>
+<span class="kt">string</span> <span class="fn">describe</span>(<span class="kt">float</span> f):  <span class="s">"float: <span class="si">{f}</span>"</span>
+<span class="kt">string</span> <span class="fn">describe</span>(<span class="kt">string</span> s): <span class="s">"text: <span class="si">{s}</span>"</span>
+<span class="kt">string</span> <span class="fn">describe</span>(<span class="kt">bool</span> b):   <span class="s">"flag: <span class="si">{b}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">describe__int</span>(n: isize) -&gt; <span class="kw">Arc</span>&lt;str&gt; { ... }
 <span class="kw">fn</span> <span class="fn">describe__float</span>(f: f64) -&gt; <span class="kw">Arc</span>&lt;str&gt; { ... }
 <span class="kw">fn</span> <span class="fn">describe__string</span>(s: <span class="kw">Arc</span>&lt;str&gt;) -&gt; <span class="kw">Arc</span>&lt;str&gt; { ... }
 <span class="kw">fn</span> <span class="fn">describe__bool</span>(b: bool) -&gt; <span class="kw">Arc</span>&lt;str&gt; { ... }</code></pre></div>
 <p><code>describe(42)</code> → <code>describe__int(42)</code>.</p>
 <p>Struct methods are mangled the same way:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">ext</span> Animal:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">speak</span>(<span class="kt">int</span> times):    <span class="s">"<span class="si">{self.name}</span> x<span class="si">{times}</span>"</span>
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">speak</span>(<span class="kt">string</span> sound): <span class="s">"<span class="si">{self.name}</span>: <span class="si">{sound}</span>!"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">speak__int</span>(&amp;<span class="kw">self</span>, times: isize) -&gt; <span class="kw">Arc</span>&lt;str&gt; { ... }
 <span class="kw">fn</span> <span class="fn">speak__string</span>(&amp;<span class="kw">self</span>, sound: <span class="kw">Arc</span>&lt;str&gt;) -&gt; <span class="kw">Arc</span>&lt;str&gt; { ... }</code></pre></div>
 <h3 id="throwing-functions--throws">Throwing functions — <code>throws</code></h3>
 <p>A <code>throws</code> function returns <code>Result&lt;T, Box&lt;dyn Error&gt;&gt;</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">divide</span>(<span class="kt">int</span> a, <span class="kt">int</span> b) <span class="kw">throws</span>:
+    <span class="kw">guard</span> b != <span class="nb">0</span> <span class="kw">else</span> <span class="kw">throw</span> <span class="s">"division by zero"</span>
+    a / b</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">divide</span>(a: isize, b: isize) -&gt; <span class="kw">Result</span>&lt;isize, <span class="kw">Box</span>&lt;<span class="kw">dyn</span> std::error::<span class="kt">Error</span>&gt;&gt; {
     <span class="kw">if</span> b == <span class="nb">0</span> { <span class="kw">return</span> <span class="kw">Err</span>(<span class="s">&quot;division by zero&quot;</span>.<span class="fn">into</span>()); }
     <span class="kw">Ok</span>(a / b)
 }</code></pre></div>
 <h3 id="function-typed-parameters-higher-order">Function-typed parameters (higher-order)</h3>
 <p>A function-typed parameter becomes an <code>impl Fn(...)</code> bound:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">apply</span>(<span class="kt">int</span> <span class="fn">f</span>(<span class="kt">int</span>), <span class="kt">int</span> x):
+    <span class="fn">f</span>(x)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">apply</span>(f: <span class="kw">impl</span> <span class="fn">Fn</span>(isize) -&gt; isize, x: isize) -&gt; isize {
     <span class="fn">f</span>(x)
 }</code></pre></div>
 <hr>
 <h2 id="6-comments">6. Comments</h2>
 <p>Full-line comments are preserved by <code>boring build</code>; inline (trailing) comments are stripped:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="co"># This is a comment</span>
+<span class="kw">let</span> x = <span class="nb">42</span>   <span class="co"># inline comment (not preserved by the transpiler)</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="co">// This is a comment</span>
 <span class="kw">let</span> x: isize = <span class="nb">42</span>;</code></pre></div>
 <hr>
 <h2 id="7-control-flow">7. Control Flow</h2>
 <h3 id="if--elif--else"><code>if</code> / <code>elif</code> / <code>else</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">if</span> score &gt;= <span class="nb">90</span>:
+    print <span class="s">"A"</span>
+<span class="kw">elif</span> score &gt;= <span class="nb">80</span>:
+    print <span class="s">"B"</span>
+<span class="kw">else</span>:
+    print <span class="s">"C"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">if</span> score &gt;= <span class="nb">90</span> {
     <span class="fm">println!</span>(<span class="s">&quot;A&quot;</span>);
 } <span class="kw">else</span> <span class="kw">if</span> score &gt;= <span class="nb">80</span> {
@@ -370,22 +480,36 @@ print v</code></pre></div>
     <span class="fm">println!</span>(<span class="s">&quot;C&quot;</span>);
 }</code></pre></div>
 <h3 id="if-let"><code>if let</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">if</span> <span class="kw">let</span> v = maybe:
+    print <span class="s">"got: <span class="si">{v}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">if</span> <span class="kw">let</span> <span class="kw">Some</span>(v) = maybe {
     <span class="fm">println!</span>(<span class="s">&quot;got: {}&quot;</span>, v);
 }</code></pre></div>
 <h4 id="if-let-as-an-expression"><code>if let</code> as an expression</h4>
 <p><code>if let</code> used as an expression transpiles to a block expression wrapping the statement form, e.g. <code>{ if let Some(v) = n { v } else { 0 } }</code>.</p>
 <h3 id="guard"><code>guard</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">string</span> <span class="fn">check</span>(<span class="kt">int</span> n):
+    <span class="kw">guard</span> n &gt;= <span class="nb">0</span> <span class="kw">else</span> <span class="kw">return</span> <span class="s">"negative"</span>
+    <span class="s">"ok (<span class="si">{n}</span>)"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">check</span>(n: isize) -&gt; <span class="kw">Arc</span>&lt;str&gt; {
     <span class="kw">if</span> n &lt; <span class="nb">0</span> { <span class="kw">return</span> <span class="kw">Arc</span>::<span class="fn">from</span>(<span class="s">&quot;negative&quot;</span>); }
     <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(<span class="fm">format!</span>(<span class="s">&quot;ok ({})&quot;</span>, n))
 }</code></pre></div>
 <h3 id="guard-let"><code>guard let</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">string</span> <span class="fn">connect</span>(<span class="kt">string</span>? host):
+    <span class="kw">guard</span> <span class="kw">let</span> host <span class="kw">else</span> <span class="kw">return</span> <span class="s">"no host"</span>
+    <span class="s">"Connecting to <span class="si">{host}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">connect</span>(host: <span class="kw">Option</span>&lt;<span class="kw">Arc</span>&lt;str&gt;&gt;) -&gt; <span class="kw">Arc</span>&lt;str&gt; {
     <span class="kw">let</span> <span class="kw">Some</span>(host) = host <span class="kw">else</span> { <span class="kw">return</span> <span class="kw">Arc</span>::<span class="fn">from</span>(<span class="s">&quot;no host&quot;</span>); };
     <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(<span class="fm">format!</span>(<span class="s">&quot;Connecting to {}&quot;</span>, host))
 }</code></pre></div>
 <h3 id="match"><code>match</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">string</span> <span class="fn">describe</span>(<span class="kt">int</span> n):
+    <span class="kw">match</span> n:
+        <span class="nb">0</span>:          <span class="s">"zero"</span>
+        <span class="nb">1</span> | <span class="nb">2</span> | <span class="nb">3</span>:  <span class="s">"small"</span>
+        x <span class="kw">if</span> x &lt; <span class="nb">0</span>: <span class="s">"negative"</span>
+        _:          <span class="s">"large"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">describe</span>(n: isize) -&gt; <span class="kw">Arc</span>&lt;str&gt; {
     <span class="kw">match</span> n {
         <span class="nb">0</span>          =&gt; <span class="s">&quot;zero&quot;</span>,
@@ -395,36 +519,54 @@ print v</code></pre></div>
     }
 }</code></pre></div>
 <h3 id="while"><code>while</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">var</span> i = <span class="nb">0</span>
+<span class="kw">while</span> i &lt; <span class="nb">5</span>: i += <span class="nb">1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> <span class="kw">mut</span> i = <span class="nb">0i</span>size;
 <span class="kw">while</span> i &lt; <span class="nb">5</span> { i += <span class="nb">1</span>; }</code></pre></div>
 <h3 id="while-let"><code>while let</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">while</span> <span class="kw">let</span> v = <span class="fn">next_item</span>(idx):
+    print <span class="s">"got <span class="si">{v}</span>"</span>
+    idx += <span class="nb">1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">while</span> <span class="kw">let</span> <span class="kw">Some</span>(v) = <span class="fn">next_item</span>(idx) {
     <span class="fm">println!</span>(<span class="s">&quot;got {}&quot;</span>, v);
     idx += <span class="nb">1</span>;
 }</code></pre></div>
 <p>Over a channel receiver (an async/task context):</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">while</span> <span class="kw">let</span> task_id = receiver.<span class="fn">recv</span>():
+    <span class="fn">process</span>(task_id)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">while</span> <span class="kw">let</span> <span class="kw">Some</span>(task_id) = receiver.<span class="fn">recv</span>().<span class="kw">await</span> {
     <span class="fn">process</span>(task_id).<span class="kw">await</span>;
 }</code></pre></div>
 <h3 id="for-over-a-collection"><code>for</code> over a collection</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">for</span> word <span class="kw">in</span> [<span class="s">"boring"</span>, <span class="s">"is"</span>, <span class="s">"fun"</span>]:
+    print <span class="s">"  <span class="si">{word}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">for</span> word <span class="kw">in</span> [<span class="s">&quot;boring&quot;</span>, <span class="s">&quot;is&quot;</span>, <span class="s">&quot;fun&quot;</span>].<span class="fn">iter</span>() {
     <span class="fm">println!</span>(<span class="s">&quot;  {}&quot;</span>, word);
 }</code></pre></div>
 <h3 id="for-with-index--auto-enumerate"><code>for</code> with index — auto-enumerate</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">for</span> i, v <span class="kw">in</span> fruits:
+    print <span class="s">"<span class="si">{i}</span>: <span class="si">{v}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">for</span> (i, v) <span class="kw">in</span> fruits.<span class="fn">iter</span>().<span class="fn">enumerate</span>() {
     <span class="fm">println!</span>(<span class="s">&quot;{}: {}&quot;</span>, i, v);
 }</code></pre></div>
 <h3 id="for-over-a-dict--key-value-destructuring"><code>for</code> over a dict — key-value destructuring</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">for</span> name, score <span class="kw">in</span> scores:
+    print <span class="s">"<span class="si">{name}</span>: <span class="si">{score}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">for</span> (name, score) <span class="kw">in</span> scores.<span class="fn">iter</span>() {
     <span class="fm">println!</span>(<span class="s">&quot;{}: {}&quot;</span>, name, score);
 }</code></pre></div>
 <h3 id="for-over-a-range"><code>for</code> over a range</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">for</span> k <span class="kw">in</span> <span class="nb">1..</span>=<span class="nb">5</span>: print <span class="s">"<span class="si">{k}</span>"</span>
+<span class="kw">for</span> k <span class="kw">in</span> <span class="nb">1..</span>&lt;<span class="nb">5</span>: print <span class="s">"<span class="si">{k}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">for</span> k <span class="kw">in</span> <span class="nb">1i</span>size..=<span class="nb">5</span> { <span class="fm">println!</span>(<span class="s">&quot;{}&quot;</span>, k); }
 <span class="kw">for</span> k <span class="kw">in</span> <span class="nb">1i</span>size..<span class="nb">5</span>  { <span class="fm">println!</span>(<span class="s">&quot;{}&quot;</span>, k); }</code></pre></div>
 <h3 id="for-without-a-variable--repeat-n-times"><code>for</code> without a variable — repeat N times</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">for</span> <span class="nb">1..</span>=<span class="nb">5</span>: print <span class="s">"tick"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">for</span> _ <span class="kw">in</span> <span class="nb">1i</span>size..=<span class="nb">5</span> { <span class="fm">println!</span>(<span class="s">&quot;tick&quot;</span>); }</code></pre></div>
 <h3 id="for--where-filter-guard"><code>for ... where</code> filter guard</h3>
 <p>The <code>where</code> guard compiles to a <code>continue</code>-guarded loop body (not an iterator <code>.filter()</code>), so loop variables remain plain loop bindings:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">for</span> n <span class="kw">in</span> numbers <span class="kw">where</span> n % <span class="nb">2</span> == <span class="nb">0</span>:
+    print <span class="s">"<span class="si">{n}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">for</span> n <span class="kw">in</span> numbers.<span class="fn">iter</span>().<span class="fn">cloned</span>() {
     <span class="kw">if</span> !(n % <span class="nb">2</span> == <span class="nb">0</span>) { <span class="kw">continue</span>; }
     <span class="fm">println!</span>(<span class="s">&quot;{}&quot;</span>, n);
@@ -432,6 +574,13 @@ print v</code></pre></div>
 <h3 id="collection-queries">Collection queries</h3>
 <p>A <code>query</code> expression transpiles directly to zero-cost idiomatic Rust iterator chains — <code>.into_iter().filter(...).map(...)</code> for <code>|&gt;</code> projections, <code>.next()</code> for <code>first</code>/<code>any</code>, <code>.collect::&lt;Vec&lt;_&gt;&gt;()</code> for <code>.collect()</code>, and so on, with no intermediate allocation beyond what the chosen quantifier needs.</p>
 <h3 id="loop-with-break-and-continue"><code>loop</code> with <code>break</code> and <code>continue</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">var</span> acc = <span class="nb">0</span>
+<span class="kw">var</span> idx = <span class="nb">0</span>
+<span class="kw">loop</span>:
+    idx += <span class="nb">1</span>
+    <span class="kw">if</span> idx % <span class="nb">2</span> == <span class="nb">0</span>: <span class="kw">continue</span>
+    acc += idx
+    <span class="kw">if</span> idx &gt;= <span class="nb">7</span>: <span class="kw">break</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> <span class="kw">mut</span> acc = <span class="nb">0i</span>size;
 <span class="kw">let</span> <span class="kw">mut</span> idx = <span class="nb">0i</span>size;
 <span class="kw">loop</span> {
@@ -441,12 +590,19 @@ print v</code></pre></div>
     <span class="kw">if</span> idx &gt;= <span class="nb">7</span> { <span class="kw">break</span>; }
 }</code></pre></div>
 <h3 id="loop-as-expression"><code>loop</code> as expression</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> total = <span class="kw">loop</span>:
+    n += <span class="nb">1</span>
+    <span class="kw">if</span> n &gt;= <span class="nb">5</span>: <span class="kw">break</span> n * <span class="nb">2</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> total = <span class="kw">loop</span> {
     n += <span class="nb">1</span>;
     <span class="kw">if</span> n &gt;= <span class="nb">5</span> { <span class="kw">break</span> n * <span class="nb">2</span>; }
 };</code></pre></div>
 <h3 id="do--while"><code>do</code> / <code>while</code></h3>
 <p><code>do ... while</code> compiles to a <code>loop</code> with the condition checked (and negated) at the end of the body:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">var</span> j = <span class="nb">0</span>
+<span class="kw">do</span>:
+    j += <span class="nb">1</span>
+<span class="kw">while</span> j &lt; <span class="nb">3</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> <span class="kw">mut</span> j = <span class="nb">0i</span>size;
 <span class="kw">loop</span> {
     j += <span class="nb">1</span>;
@@ -454,6 +610,10 @@ print v</code></pre></div>
 }</code></pre></div>
 <h3 id="do--scoped-block"><code>do:</code> — scoped block</h3>
 <p>A bare <code>do:</code> block compiles to an ordinary Rust block expression:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> result = <span class="kw">do</span>:
+    <span class="kw">let</span> a = <span class="fn">expensive_compute</span>()
+    <span class="kw">let</span> b = a * <span class="nb">2</span>
+    b + <span class="nb">1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> result = {
     <span class="kw">let</span> a = <span class="fn">expensive_compute</span>();
     <span class="kw">let</span> b = a * <span class="nb">2</span>;
@@ -549,9 +709,18 @@ print v</code></pre></div>
 <h3 id="type-level-members--type">Type-level members — <code>type</code></h3>
 <table><thead><tr><th>Boring</th><th>Rust</th></tr></thead><tbody><tr><td><code>type let T NAME = v</code></td><td><code>const NAME: T = v</code> inside <code>impl</code></td></tr><tr><td><code>type var T name = v</code></td><td><code>static NAME: Mutex&lt;T&gt; = Mutex::new(v)</code></td></tr><tr><td><code>type def/req ret f()</code></td><td><code>fn f() -&gt; ret</code> (no <code>self</code>) inside <code>impl</code></td></tr><tr><td><code>type set name(T v):</code></td><td><code>fn set_name(v: T)</code> (no <code>self</code>) inside <code>impl</code></td></tr><tr><td><code>Type.method()</code></td><td><code>Type::method()</code></td></tr><tr><td><code>Type.CONST</code></td><td><code>Type::CONST</code></td></tr></tbody></table>
 <h3 id="as-string"><code>as string:</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">as</span> <span class="kt">string</span>:
+    <span class="s">"(<span class="si">{self.x}</span>, <span class="si">{self.y}</span>)"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">impl</span> std::fmt::<span class="kt">Display</span> <span class="kw">for</span> <span class="kt">Vec2</span> { /* ... */ }</code></pre></div>
 <h3 id="composition-and-implicit-conversion--as-type">Composition and implicit conversion — <code>as Type:</code></h3>
 <p>Rust has no automatic coercion — the generated conversion methods must be called explicitly:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> Dog:
+    <span class="kw">init</span>(<span class="kw">pub</span> Animal base, <span class="kw">pub</span> <span class="kt">string</span> breed)
+    <span class="kw">as</span> Animal:
+        <span class="kw">self</span>.base
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">describe</span>(): <span class="kw">self</span>.base.name + <span class="s">" ("</span> + <span class="kw">self</span>.breed + <span class="s">")"</span>
+
+<span class="fn">greet</span>(d)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">impl</span> <span class="kt">Dog</span> {
     <span class="kw">fn</span> <span class="fn">into_animal</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kt">Animal</span> { <span class="kw">self</span>.base.<span class="fn">clone</span>() }          <span class="co">// for casts</span>
     <span class="kw">fn</span> <span class="fn">into_animal_mut</span>(&amp;<span class="kw">mut</span> <span class="kw">self</span>) -&gt; &amp;<span class="kw">mut</span> <span class="kt">Animal</span> { &amp;<span class="kw">mut</span> <span class="kw">self</span>.base } <span class="co">// for mutation</span>
@@ -561,6 +730,15 @@ print v</code></pre></div>
 <span class="fn">greet</span>(d.<span class="fn">into_animal</span>());</code></pre></div>
 <p><code>into_animal_mut</code> (the <code>_mut</code> variant) is only generated when the <code>as Type:</code> body is exactly <code>self.field</code> — returning <code>&amp;mut T</code> out of a computed/temporary value would be invalid Rust, so computed conversion bodies only get the immutable <code>into_*</code> method.</p>
 <h3 id="anonymous-call-operator--def---req">Anonymous call operator — <code>def ()</code> / <code>req ()</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> Adder:
+    <span class="kt">int</span> base
+    <span class="kw">req</span> <span class="kt">int</span> ():
+        base + <span class="nb">10</span>
+
+<span class="kw">struct</span> Counter:
+    <span class="kw">var</span> <span class="kt">int</span> value = <span class="nb">0</span>
+    <span class="kw">def</span> ():
+        value += <span class="nb">1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">impl</span> <span class="kt">Adder</span> {
     <span class="kw">fn</span> <span class="fn">__call__</span>(&amp;<span class="kw">self</span>) -&gt; isize { <span class="kw">self</span>.base + <span class="nb">10</span> }
 }
@@ -572,7 +750,6 @@ print v</code></pre></div>
 <p>The compiler statically ensures every <code>data</code> type is <code>Send + Sync + &#x27;static</code> in the generated Rust, so it can be freely shared and sent across threads, and that it is copyable or clonable without side effects — laid out for CPU cache locality and parallel processing.</p>
 <p>Automatic trait derives for <code>data</code> include <code>Debug</code>, <code>Clone</code>, <code>PartialEq</code>, and — where every field itself supports it — <code>Eq</code> and <code>Hash</code>. Unit <code>data</code> types (<code>pass</code>, no fields) additionally derive <code>Copy</code> and <code>Default</code>.</p>
 <hr>
-<p>&lt;!-- Extracted from book.md §9 Enums and Pattern Matching, §10 Traits and Extensions --&gt;</p>
 <h2 id="enums-and-pattern-matching--rust">Enums and pattern matching → Rust</h2>
 <h3 id="enum-representation">Enum representation</h3>
 <div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">enum</span> Expr:
@@ -605,6 +782,9 @@ print v</code></pre></div>
     }
 }</code></pre></div>
 <h3 id="struct-destructuring-in-match">Struct destructuring in match</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">match</span> p:
+    <span class="fn">Point</span>(x, y) <span class="kw">if</span> x == y: <span class="s">"on diagonal"</span>
+    <span class="fn">Point</span>(x, y):            <span class="s">"off diagonal (<span class="si">{x}</span>, <span class="si">{y}</span>)"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">match</span> p {
     <span class="kt">Point</span> { x, y } <span class="kw">if</span> x == y =&gt; <span class="s">&quot;on diagonal&quot;</span>,
     <span class="kt">Point</span> { x, y }           =&gt; <span class="fm">format!</span>(<span class="s">&quot;off diagonal ({}, {})&quot;</span>, x, y),
@@ -613,6 +793,16 @@ print v</code></pre></div>
 <p><code>.Variant</code> shorthand has no direct Rust equivalent — Rust always requires the full path (<code>Direction::North</code>). The transpiler resolves <code>.North</code> to <code>Direction::North</code> itself, using the type context it has already inferred (the expected parameter type, or an explicit <code>let T</code> annotation) at the call site.</p>
 <h3 id="enum-methods--req-and-def">Enum methods — <code>req</code> and <code>def</code></h3>
 <p>Both keywords transpile to a plain <code>&amp;self</code> method when the enum has no <code>mut</code>-qualified variant field:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">enum</span> EColor:
+    Red
+    Green
+    Blue
+
+    <span class="kw">def</span> <span class="kt">string</span> <span class="fn">ename</span>():
+        <span class="kw">match</span> <span class="kw">self</span>:
+            Red:   <span class="s">"red"</span>
+            Green: <span class="s">"green"</span>
+            Blue:  <span class="s">"blue"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">impl</span> <span class="kt">EColor</span> {
     <span class="kw">fn</span> <span class="fn">ename</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Rc</span>&lt;str&gt; {
         <span class="kw">match</span> <span class="kw">self</span> {
@@ -624,6 +814,12 @@ print v</code></pre></div>
 }</code></pre></div>
 <h3 id="enum-variant-fields--mut-type">Enum variant fields — <code>mut Type</code></h3>
 <p>When an enum has at least one <code>mut</code>-qualified variant field, every <code>def</code> method on that enum gets a genuine <code>&amp;mut self</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">enum</span> Holder:
+    <span class="fn">Value</span>(<span class="kw">mut</span> Point p)
+
+    <span class="kw">def</span> <span class="fn">bumpit</span>():
+        <span class="kw">match</span> <span class="kw">self</span>:
+            <span class="fn">Value</span>(p): p.<span class="fn">bump</span>()</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">enum</span> <span class="kt">Holder</span> {
     <span class="fn">Value</span>(<span class="kt">Point</span>),
 }
@@ -640,6 +836,7 @@ print v</code></pre></div>
 <table><thead><tr><th>Boring</th><th>Rust</th></tr></thead><tbody><tr><td><code>.fromSecs(5)</code></td><td><code>Duration::from_secs(5)</code></td></tr><tr><td><code>.fromMillis(100)</code></td><td><code>Duration::from_millis(100)</code></td></tr><tr><td><code>.fromMicros(500)</code></td><td><code>Duration::from_micros(500)</code></td></tr><tr><td><code>.North</code></td><td><code>Direction::North</code></td></tr><tr><td><code>.Expired</code></td><td><code>Error::Expired</code></td></tr></tbody></table>
 <h3 id="inline-match--match--with">Inline match — <code>match … with</code></h3>
 <p>The transpiler emits a standard <code>match</code> block for the inline form, identical to the block form&#x27;s output:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> msg = <span class="kw">match</span> status <span class="kw">with</span> <span class="nb">200</span>: <span class="s">"ok"</span>, <span class="nb">404</span>: <span class="s">"not found"</span>, _: <span class="s">"error"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> msg = <span class="kw">match</span> status {
     <span class="nb">200</span> =&gt; <span class="s">&quot;ok&quot;</span>,
     <span class="nb">404</span> =&gt; <span class="s">&quot;not found&quot;</span>,
@@ -647,9 +844,22 @@ print v</code></pre></div>
 };</code></pre></div>
 <h2 id="traits-and-extensions--rust">Traits and extensions → Rust</h2>
 <h3 id="defining-a-trait">Defining a trait</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">trait</span> Named:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">name</span>()
+
+<span class="kw">trait</span> Describable:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">describe</span>()</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">trait</span> <span class="kt">Named</span>       { <span class="kw">fn</span> <span class="fn">name</span>(&amp;<span class="kw">self</span>)     -&gt; <span class="kw">Arc</span>&lt;str&gt;; }
 <span class="kw">trait</span> <span class="kt">Describable</span> { <span class="kw">fn</span> <span class="fn">describe</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt;; }</code></pre></div>
 <h3 id="type-level-methods-in-traits">Type-level methods in traits</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">trait</span> Factory:
+    <span class="kw">type</span> <span class="kw">def</span> <span class="kt">Self</span> <span class="fn">create</span>()
+    <span class="kw">type</span> <span class="kw">req</span> <span class="kt">string</span> <span class="fn">type_name</span>()
+
+<span class="kw">struct</span> Dog <span class="kw">as</span> Factory:
+    <span class="kt">string</span> name
+    <span class="kw">pub</span> <span class="kw">type</span> <span class="kw">def</span> Dog <span class="fn">create</span>(): <span class="fn">Dog</span>(name = <span class="s">"Rex"</span>)
+    <span class="kw">pub</span> <span class="kw">type</span> <span class="kw">req</span> <span class="kt">string</span> <span class="fn">type_name</span>(): <span class="s">"Dog"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">trait</span> <span class="kt">Factory</span> {
     <span class="kw">fn</span> <span class="fn">create</span>() -&gt; <span class="kw">Self</span>;
     <span class="kw">fn</span> <span class="fn">type_name</span>() -&gt; <span class="kw">Arc</span>&lt;str&gt;;
@@ -660,6 +870,12 @@ print v</code></pre></div>
 }</code></pre></div>
 <h3 id="declaring-trait-conformance">Declaring trait conformance</h3>
 <p>Both the struct-header form (<code>struct Foo as Trait:</code>) and the <code>ext Foo as Trait:</code> form produce identical generated Rust — a straightforward <code>impl Trait for Foo</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> Animal <span class="kw">as</span> Named, Describable:
+    <span class="kt">string</span> species
+    <span class="kt">string</span> sound
+
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">name</span>():     <span class="kw">self</span>.species
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">describe</span>(): <span class="s">"<span class="si">{self.species}</span> says <span class="si">{self.sound}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">impl</span> <span class="kt">Named</span> <span class="kw">for</span> <span class="kt">Animal</span> {
     <span class="kw">fn</span> <span class="fn">name</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt; { <span class="kw">self</span>.species.<span class="fn">clone</span>() }
 }
@@ -669,18 +885,30 @@ print v</code></pre></div>
     }
 }</code></pre></div>
 <h3 id="adding-methods-to-an-existing-type--ext">Adding methods to an existing type — <code>ext</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">ext</span> Animal:
+    <span class="kw">req</span> <span class="kt">bool</span> <span class="fn">louder_than</span>(Animal other):
+        <span class="kw">self</span>.sound.length &gt; other.sound.length</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">impl</span> <span class="kt">Animal</span> {
     <span class="kw">fn</span> <span class="fn">louder_than</span>(&amp;<span class="kw">self</span>, other: &amp;<span class="kt">Animal</span>) -&gt; bool {
         <span class="kw">self</span>.sound.<span class="fn">len</span>() &gt; other.sound.<span class="fn">len</span>()
     }
 }</code></pre></div>
 <h3 id="implementing-a-trait-for-an-existing-type--ext--as-trait">Implementing a trait for an existing type — <code>ext … as Trait:</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">ext</span> Animal <span class="kw">as</span> Greetable:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">greet</span>():
+        <span class="s">"Hi, I&#x27;m a <span class="si">{self.species}</span>!"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">impl</span> <span class="kt">Greetable</span> <span class="kw">for</span> <span class="kt">Animal</span> {
     <span class="kw">fn</span> <span class="fn">greet</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt; {
         <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(<span class="fm">format!</span>(<span class="s">&quot;Hi, I&#x27;m a {}!&quot;</span>, <span class="kw">self</span>.species))
     }
 }</code></pre></div>
 <h3 id="supertraits">Supertraits</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">trait</span> Named:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">name</span>()
+
+<span class="kw">trait</span> Describable <span class="kw">as</span> Named:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">describe</span>():
+        <span class="s">"<span class="si">{self.name()}</span> (no description)"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">trait</span> <span class="kt">Named</span> { <span class="kw">fn</span> <span class="fn">name</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt;; }
 
 <span class="kw">trait</span> <span class="kt">Describable</span>: <span class="kt">Named</span> {           <span class="co">// supertrait</span>
@@ -689,6 +917,11 @@ print v</code></pre></div>
     }
 }</code></pre></div>
 <h3 id="default-method-implementations">Default method implementations</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">trait</span> Greetable:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">name</span>()
+
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">greet</span>():
+        <span class="s">"Hello, I&#x27;m <span class="si">{self.name()}</span>!"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">trait</span> <span class="kt">Greetable</span> {
     <span class="kw">fn</span> <span class="fn">name</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt;;
     <span class="kw">fn</span> <span class="fn">greet</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt; {
@@ -696,6 +929,17 @@ print v</code></pre></div>
     }
 }</code></pre></div>
 <h3 id="associated-types">Associated types</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">trait</span> Container:
+    <span class="kw">type</span> Item
+    <span class="kw">req</span> Item <span class="kw">first</span>()
+    <span class="kw">req</span> <span class="kt">int</span>  <span class="fn">count</span>()
+
+<span class="kw">struct</span> IntBox:
+    [<span class="kt">int</span>] values
+    <span class="kw">type</span> Item = <span class="kt">int</span>
+    <span class="kw">as</span> Container:
+        <span class="kw">req</span> Item <span class="kw">first</span>(): <span class="kw">self</span>.values[<span class="nb">0</span>]
+        <span class="kw">req</span> <span class="kt">int</span> <span class="fn">count</span>():  <span class="kw">self</span>.values.length</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">trait</span> <span class="kt">Container</span> {
     <span class="kw">type</span> <span class="kt">Item</span>;
     <span class="kw">fn</span> <span class="fn">first</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Self</span>::<span class="kt">Item</span>;
@@ -708,6 +952,17 @@ print v</code></pre></div>
 }</code></pre></div>
 <h3 id="generic-associated-types-gat">Generic Associated Types (GAT)</h3>
 <p>Boring&#x27;s <code>type Item&lt;&amp;a&gt;</code> syntax maps directly onto a Rust GAT, with the <code>&amp;a</code> lifetime parameter becoming a Rust <code>&#x27;a</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">trait</span> Producer:
+    <span class="kw">type</span> Item&lt;&amp;a&gt;
+    <span class="kw">req</span> Item&lt;&amp;a&gt; <span class="fn">next</span>()
+
+<span class="kw">struct</span> Counter:
+    <span class="kw">init</span>(<span class="kw">pub</span> <span class="kt">int</span> value)
+    <span class="kw">type</span> Item&lt;&amp;a&gt; = <span class="kt">int</span>
+
+<span class="kw">ext</span> Counter <span class="kw">as</span> Producer:
+    <span class="kw">req</span> Item&lt;&amp;a&gt; <span class="fn">next</span>():
+        <span class="kw">self</span>.value + <span class="nb">1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">trait</span> <span class="kt">Producer</span> {
     <span class="kw">type</span> <span class="kt">Item</span>&lt;<span class="lf">&#x27;a</span>&gt;;
     <span class="kw">fn</span> next&lt;<span class="lf">&#x27;a</span>&gt;(&amp;<span class="lf">&#x27;a</span> <span class="kw">self</span>) -&gt; <span class="kw">Self</span>::<span class="kt">Item</span>&lt;<span class="lf">&#x27;a</span>&gt;;
@@ -727,6 +982,9 @@ print v</code></pre></div>
 shapes: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span class="kw">dyn</span> <span class="kt">Drawable</span>&gt;&gt;,</code></pre></div>
 <h3 id="downcasting-a-trait-object">Downcasting a trait object</h3>
 <p>The transpiler generates a hidden supertrait, <code>BoringAnyCast</code>, and implements it for every struct/enum that is ever used as an <code>as</code> downcast target. This is what lets a checked downcast (<code>n as A</code>) work against a <code>Box&lt;dyn Trait&gt;</code> value at runtime:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">def</span> <span class="fn">pick</span>(Node n):
+    <span class="kw">let</span> a = n <span class="kw">as</span> A
+    ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">pub</span> <span class="kw">trait</span> <span class="kt">BoringAnyCast</span> { <span class="kw">fn</span> <span class="fn">boring_as_any</span>(&amp;<span class="kw">self</span>) -&gt; &amp;<span class="kw">dyn</span> std::any::<span class="kt">Any</span>; }
 <span class="kw">pub</span> <span class="kw">trait</span> <span class="kt">Node</span>: <span class="kt">BoringAnyCast</span> { <span class="kw">fn</span> <span class="fn">name</span>(&amp;<span class="kw">self</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt;; }
 <span class="kw">impl</span> <span class="kt">BoringAnyCast</span> <span class="kw">for</span> <span class="kt">A</span> { <span class="kw">fn</span> <span class="fn">boring_as_any</span>(&amp;<span class="kw">self</span>) -&gt; &amp;<span class="kw">dyn</span> std::any::<span class="kt">Any</span> { <span class="kw">self</span> } }   <span class="co">// one per implementor</span>
@@ -739,6 +997,12 @@ shapes: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span clas
 <p>The downcast result is produced by cloning the value out of the trait object via <code>downcast_ref</code> + <code>.cloned()</code> — structs auto-derive <code>Clone</code>, so a struct holding a non-<code>Clone</code> field cannot be downcast this way, and <code>rustc</code> reports it as a normal trait-bound error at the generated <code>impl</code> site. <code>boring run</code>, which has no such restriction, hands back the same object instead of a copy.</p>
 <h3 id="introspect--generated-rust-reflection">Introspect — generated Rust reflection</h3>
 <p><code>Introspect</code> compiles to a small fixed set of Rust types plus one synthesized <code>impl</code> per conforming struct/enum:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> Point <span class="kw">as</span> Introspect:
+    <span class="kt">float</span> x
+    <span class="kt">float</span> y
+    <span class="kt">string</span> label
+
+<span class="kw">let</span> info = p.<span class="fn">introspect</span>()</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">enum</span> <span class="kt">FieldValue</span> { <span class="fn">Int</span>(isize), <span class="fn">Float</span>(f64), <span class="fn">Bool</span>(bool), <span class="fn">Str</span>(<span class="kw">Arc</span>&lt;str&gt;), <span class="fn">Other</span>(<span class="kt">String</span>) }
 <span class="at">#[derive(Debug, Clone, Copy, PartialEq, Eq)]</span>
 <span class="kw">enum</span> <span class="kt">MethodKind</span> { <span class="kt">Plain</span>, <span class="kt">Task</span>, <span class="kt">Stream</span> }
@@ -765,6 +1029,9 @@ shapes: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span clas
 <p><strong>Caching.</strong> The <code>IntrospectInfo</code> returned by <code>.introspect()</code> isn&#x27;t rebuilt on every call — it&#x27;s backed by a per-type <code>static</code> (<code>OnceLock</code>, one entry for a struct; a <code>OnceLock&lt;Vec&lt;IntrospectInfo&gt;&gt;</code> indexed by <code>variantIndex()</code> for an enum, since fields vary by variant but nothing about <em>how</em> to compute them depends on which instance is asking). This is transparent to Boring source — <code>let info = w.introspect(); info.fields</code> behaves identically whether the underlying Rust value is owned or <code>&amp;&#x27;static</code> — Boring already treats every struct-typed value as reference-like (see the parameter-passing rules). (The same pattern backs <code>Device(index = n)</code> adapter enumeration in the wgpu host emitter — a static computed once, not a language-level feature.)</p>
 <p><strong>Why recursing through <code>Actor</code>/<code>Guard</code> fails on the second level.</strong> <code>&#x27;actor</code>/<code>&#x27;guard</code> fields work for the FIRST level of recursive reflection — <code>inner_obj.introspect()</code> shows the nested value&#x27;s shape — but a <code>Field</code>/<code>Method</code> obtained from THAT <code>introspect()</code> call, used again against the same <code>inner_obj</code>, fails cleanly rather than working: <code>RefCell</code>/<code>Mutex</code>/ <code>RwLock</code>&#x27;s own <code>Introspect</code> impl deliberately does not delegate the internal downcast hook through the lock (the same borrow-checker wall that killed an earlier <code>getMut()</code> design for this feature — a lock guard&#x27;s lifetime is independent of <code>&amp;self</code>&#x27;s, so a reference borrowed from a temporary guard can never be handed back). This is a real, permanent limitation of the Rust implementation, not a bug.</p>
 <h3 id="dynamic-dispatch-introspect-collections">Dynamic dispatch (Introspect collections)</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> [Introspect] items = [<span class="fn">Point</span>(x = <span class="nb">1.0</span>, y = <span class="nb">2.0</span>, label = <span class="s">"a"</span>), Shape.<span class="fn">Circle</span>(<span class="nb">3.0</span>)]
+<span class="kw">for</span> item <span class="kw">in</span> items:
+    print item.<span class="fn">introspect</span>().typeName</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> items: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span class="kw">dyn</span> <span class="kt">Introspect</span>&gt;&gt; = <span class="fm">vec!</span>[
     <span class="kw">Box</span>::<span class="fn">new</span>(<span class="kt">Point</span> { x: <span class="nb">1.0</span>, y: <span class="nb">2.0</span>, label: <span class="kw">Arc</span>::<span class="fn">from</span>(<span class="s">&quot;a&quot;</span>) }),
     <span class="kw">Box</span>::<span class="fn">new</span>(<span class="kt">Shape</span>::<span class="fn">Circle</span>(<span class="nb">3.0</span>)),
@@ -776,12 +1043,20 @@ shapes: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span clas
 <h2 id="11-error-handling--rust-mapping">11. Error Handling → Rust mapping</h2>
 <h3 id="standard-error-enum--error">Standard error enum — <code>Error</code></h3>
 <p>The built-in <code>Error</code> enum is generated roughly as:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="co"># Built-in variants: Error.Expired, Error.Cancelled, Error.NotFound, Error.InvalidInput, Error.OutOfBounds</span>
+<span class="kw">throw</span> Error.NotFound</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="at">#[derive(Debug, Clone)]</span>
 <span class="kw">enum</span> <span class="kt">Error</span> { <span class="kt">Expired</span>, <span class="kt">Cancelled</span>, <span class="kt">NotFound</span>, <span class="kt">InvalidInput</span>, <span class="kt">OutOfBounds</span> }
 <span class="kw">impl</span> std::fmt::<span class="kt">Display</span> <span class="kw">for</span> <span class="kt">Error</span> { … }
 <span class="kw">impl</span> std::error::<span class="kt">Error</span> <span class="kw">for</span> <span class="kt">Error</span> {}</code></pre></div>
 <blockquote>The full generated representation of <code>throw</code>/<code>catch</code> (<code>BoringError</code>, <code>TypeId</code> dispatch, typed vs. untyped throws) is covered in depth in <a href="#error-handling-internals">Error handling internals</a>, and Boring/Rust <code>Result</code> interop in <a href="#advanced--compatibility-with-rust-result-types">Advanced — Compatibility with Rust Result types</a>.</blockquote>
 <p><code>try? expr</code> lowers to <code>.ok()</code> on the underlying <code>Result</code>, regardless of whether that <code>Result</code> was produced by Boring&#x27;s own <code>throws</code> desugaring or written directly against an externally-declared function returning <code>Result&lt;T, E&gt;</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">divide</span>(<span class="kt">int</span> a, <span class="kt">int</span> b) <span class="kw">throws</span>:
+    <span class="kw">guard</span> b != <span class="nb">0</span> <span class="kw">else</span> <span class="kw">throw</span> <span class="s">"division by zero"</span>
+    a / b
+
+<span class="kw">let</span> r1 = <span class="kw">try</span>? <span class="fn">divide</span>(<span class="nb">10</span>, <span class="nb">2</span>)   <span class="co"># 5</span>
+<span class="kw">let</span> r2 = <span class="kw">try</span>? <span class="fn">divide</span>(<span class="nb">10</span>, <span class="nb">0</span>)   <span class="co"># nil</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">divide</span>(a: isize, b: isize) -&gt; <span class="kw">Result</span>&lt;isize, <span class="kw">Box</span>&lt;<span class="kw">dyn</span> std::error::<span class="kt">Error</span>&gt;&gt; {
     <span class="kw">if</span> b == <span class="nb">0</span> { <span class="kw">return</span> <span class="kw">Err</span>(<span class="s">&quot;division by zero&quot;</span>.<span class="fn">into</span>()); }
     <span class="kw">Ok</span>(a / b)
@@ -792,26 +1067,49 @@ shapes: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span clas
 <hr>
 <h2 id="12-optionals--rust-mapping">12. Optionals → Rust mapping</h2>
 <p><code>T?</code> is <code>Option&lt;T&gt;</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> <span class="kt">int</span>? some_val = <span class="nb">42</span>
+<span class="kw">let</span> <span class="kt">int</span>? no_val   = <span class="kw">nil</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> some_val: <span class="kw">Option</span>&lt;isize&gt; = <span class="kw">Some</span>(<span class="nb">42</span>);
 <span class="kw">let</span> no_val:   <span class="kw">Option</span>&lt;isize&gt; = <span class="kw">None</span>;</code></pre></div>
 <p><code>else</code> nil-coalescing compiles to <code>Option::unwrap_or</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>print <span class="s">"<span class="si">{some_val else 0}</span>"</span>
+print <span class="s">"<span class="si">{no_val   else 0}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="fm">println!</span>(<span class="s">&quot;{}&quot;</span>, some_val.<span class="fn">unwrap_or</span>(<span class="nb">0</span>));
 <span class="fm">println!</span>(<span class="s">&quot;{}&quot;</span>, no_val.<span class="fn">unwrap_or</span>(<span class="nb">0</span>));</code></pre></div>
 <p>Optional chaining <code>?.</code> compiles to a chain of <code>Option::and_then</code>/<code>Option::map</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> name = user?.profile?.name</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> name = user.<span class="fn">and_then</span>(|u| u.profile).<span class="fn">map</span>(|p| p.name);</code></pre></div>
 <hr>
 <h2 id="13-generics--rust-mapping">13. Generics → Rust mapping</h2>
 <h3 id="generic-functions--structs">Generic functions / structs</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>T <span class="fn">identity</span>(T x): x
+T <span class="kw">first</span>([T] items): items[<span class="nb">0</span>]
+
+<span class="kw">struct</span> Pair&lt;T, U&gt;:
+    T <span class="kw">first</span>
+    U second</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> identity&lt;<span class="kt">T</span>&gt;(x: <span class="kt">T</span>) -&gt; <span class="kt">T</span> { x }
 <span class="kw">fn</span> first&lt;<span class="kt">T</span>&gt;(items: <span class="kw">Vec</span>&lt;<span class="kt">T</span>&gt;) -&gt; <span class="kt">T</span> { items[<span class="nb">0</span>].<span class="fn">clone</span>() }
 
 <span class="kw">struct</span> <span class="kt">Pair</span>&lt;<span class="kt">T</span>, <span class="kt">U</span>&gt; { first: <span class="kt">T</span>, second: <span class="kt">U</span> }</code></pre></div>
 <h3 id="trait-constraints--as">Trait constraints — <code>as</code></h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> Wrapper&lt;T <span class="kw">as</span> Display&gt;:
+    T item
+
+<span class="kt">string</span> describe&lt;T <span class="kw">as</span> Display&gt;(T x):
+    <span class="s">"value: <span class="si">{x}</span>"</span>
+
+<span class="kw">struct</span> Tagged&lt;T <span class="kw">as</span> Display + Eq&gt;:
+    T value
+    <span class="kt">string</span> tag</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">struct</span> <span class="kt">Wrapper</span>&lt;<span class="kt">T</span>: <span class="kt">Display</span>&gt; { item: <span class="kt">T</span> }
 <span class="kw">fn</span> describe&lt;<span class="kt">T</span>: <span class="kt">Display</span>&gt;(x: <span class="kt">T</span>) -&gt; <span class="kt">String</span> { <span class="fm">format!</span>(<span class="s">&quot;value: {}&quot;</span>, x) }
 <span class="kw">struct</span> <span class="kt">Tagged</span>&lt;<span class="kt">T</span>: <span class="kt">Display</span> + <span class="kt">Eq</span>&gt; { value: <span class="kt">T</span>, tag: <span class="kt">String</span> }</code></pre></div>
 <h3 id="trait-shorthand-trait--rust-types">Trait shorthand <code>&lt;Trait&gt;</code> → Rust types</h3>
 <table><thead><tr><th>Boring</th><th>Rust</th><th>When</th></tr></thead><tbody><tr><td><code>Drawable f()</code></td><td><code>Box&lt;dyn Drawable&gt;</code></td><td>Different concrete types at runtime</td></tr><tr><td><code>&lt;Drawable&gt; f()</code></td><td><code>impl Drawable</code></td><td>Single use, function picks type</td></tr><tr><td><code>&lt;Drawable&gt; f(&lt;Drawable&gt; x)</code></td><td><code>(impl Drawable) -&gt; impl Drawable</code></td><td>Independent impl params</td></tr><tr><td><code>T f&lt;T as Drawable&gt;(T x)</code></td><td><code>fn&lt;T: Drawable&gt;(T) -&gt; T</code></td><td>Same type in multiple positions</td></tr><tr><td><code>struct S&lt;T as Drawable&gt;</code></td><td><code>struct S&lt;T: Drawable&gt;</code></td><td>Generic struct with bound</td></tr></tbody></table>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>&lt;Drawable&gt; <span class="fn">scale</span>(<span class="kt">float</span> factor): ...
+<span class="kt">string</span> <span class="fn">describe</span>(&lt;Drawable&gt; shape): ...
+&lt;Drawable&gt; <span class="fn">transform</span>(&lt;Drawable&gt; other): ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">scale</span>(&amp;<span class="kw">self</span>, factor: f64) -&gt; <span class="kw">impl</span> <span class="kt">Drawable</span> { … }
 <span class="kw">fn</span> <span class="fn">describe</span>(&amp;<span class="kw">self</span>, shape: <span class="kw">impl</span> <span class="kt">Drawable</span>) -&gt; <span class="kw">Arc</span>&lt;str&gt; { … }
 <span class="kw">fn</span> <span class="fn">transform</span>(&amp;<span class="kw">self</span>, other: <span class="kw">impl</span> <span class="kt">Drawable</span>) -&gt; <span class="kw">impl</span> <span class="kt">Drawable</span> { … }</code></pre></div>
@@ -823,6 +1121,12 @@ shapes: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span clas
 <p><code>boring run</code> ignores qualifiers entirely (the interpreter has no monomorphizer); <code>boring build</code> is where this specialisation happens.</p>
 <blockquote>The full depth of qualifier-parameter monomorphization (bounds, defaults, chains, forwarding to an enclosing struct, enums/<code>ext</code> blocks) is in <a href="#advanced--qualifier-parameters-in-depth">Advanced — Qualifier parameters in depth</a>; turbofish specialisation in depth is in <a href="#advanced--explicit-type-arguments-in-depth">Advanced — Explicit type arguments in depth</a>.</blockquote>
 <h3 id="const-generics--uint-n--rust-types">Const generics — <code>&lt;uint N&gt;</code> → Rust types</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> Stack&lt;T, <span class="kt">uint</span> N&gt;:
+    [T] <span class="kw">data</span>
+    <span class="kt">int</span> len
+
+    <span class="kw">req</span> <span class="kt">uint</span> <span class="fn">capacity</span>(): N
+    <span class="kw">req</span> <span class="kt">bool</span> <span class="fn">is_full</span>():  len == N <span class="kw">as</span> <span class="kt">int</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">struct</span> <span class="kt">Stack</span>&lt;<span class="kt">T</span>: <span class="kt">Clone</span> + std::fmt::<span class="kt">Debug</span>, <span class="kw">const</span> <span class="kt">N</span>: usize&gt; {
     data: <span class="kw">Vec</span>&lt;<span class="kt">T</span>&gt;,
     len:  isize,
@@ -831,6 +1135,12 @@ shapes: <span class="kw">Vec</span>&lt;<span class="kw">Box</span>&lt;<span clas
     <span class="kw">fn</span> <span class="fn">capacity</span>(&amp;<span class="kw">self</span>) -&gt; usize { <span class="kt">N</span> }
     <span class="kw">fn</span> <span class="fn">is_full</span>(&amp;<span class="kw">self</span>)  -&gt; bool  { <span class="kw">self</span>.len == <span class="kt">N</span> <span class="kw">as</span> isize }
 }</code></pre></div>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>T <span class="fn">get</span>(Stack&lt;T, <span class="kt">uint</span> N&gt; s, <span class="kt">int</span> i):
+    <span class="kw">guard</span> i &lt; N <span class="kw">as</span> <span class="kt">int</span> <span class="kw">else</span> <span class="kw">throw</span> Error.OutOfBounds
+    s.<span class="kw">data</span>[i]
+
+<span class="kt">uint</span> <span class="fn">capacity_of</span>(Stack&lt;T, <span class="kt">uint</span> N&gt; s):
+    N</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> get&lt;<span class="kt">T</span>: <span class="kt">Clone</span> + std::fmt::<span class="kt">Debug</span>, <span class="kw">const</span> <span class="kt">N</span>: usize&gt;(s: &amp;<span class="kt">Stack</span>&lt;<span class="kt">T</span>, <span class="kt">N</span>&gt;, i: isize) -&gt; <span class="kt">T</span> {
     <span class="kw">if</span> !(i &lt; <span class="kt">N</span> <span class="kw">as</span> isize) { <span class="kw">return</span> <span class="kw">Err</span>(…) }
     s.data[i <span class="kw">as</span> usize].<span class="fn">clone</span>()
@@ -970,6 +1280,8 @@ words.<span class="fn">iter</span>().<span class="fn">filter</span>(|__x| __x.<s
 <hr>
 <h2 id="17-streams-stream--yield--rust-mapping">17. Streams (<code>stream</code> / <code>yield</code>) — Rust mapping</h2>
 <h3 id="stream-methods--rust-equivalent">Stream methods — Rust equivalent</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">stream</span> <span class="kw">req</span> <span class="kt">int</span> <span class="fn">upTo</span>(<span class="kt">int</span> n):
+    ...</code></pre></div>
 <p><strong>Rust equivalent</strong> (<code>stream req int upTo</code>, sequential body)</p>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">upTo</span>(&amp;<span class="kw">self</span>, n: isize) -&gt; <span class="kw">impl</span> <span class="kt">Iterator</span>&lt;<span class="kt">Item</span> = isize&gt; + &#x27;_ { … }</code></pre></div>
 <p>The <code>+ &#x27;_</code> is emitted on every method stream (Rust 2021 does not capture <code>&amp;self</code> implicitly), for both the <code>impl Iterator</code> and <code>impl Stream</code> forms.</p>
@@ -995,6 +1307,8 @@ words.<span class="fn">iter</span>().<span class="fn">filter</span>(|__x| __x.<s
     __items.<span class="fn">into_iter</span>()
 }</code></pre></div>
 <p>Consumers compile to a plain Rust <code>for</code> loop — no <code>await</code>, no pinning:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">for</span> x <span class="kw">in</span> <span class="fn">count_up</span>(<span class="nb">5</span>):
+    ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">for</span> x <span class="kw">in</span> <span class="fn">count_up</span>(<span class="nb">5</span>) { … }</code></pre></div>
 <h4 id="async-streams--impl-stream">Async streams — <code>impl Stream</code></h4>
 <p>When the body contains <code>wait</code> or calls a <code>task</code> function, the transpiler emits an <code>async_stream::stream!</code> block:</p>
@@ -1034,13 +1348,14 @@ words.<span class="fn">iter</span>().<span class="fn">filter</span>(|__x| __x.<s
 <table><thead><tr><th>Mode</th><th>Boring</th><th>Rust emitted</th></tr></thead><tbody><tr><td>Multi-thread (default)</td><td><code>channel&lt;int&gt;(32)</code> or <code>channel&lt;int, 32&gt;</code></td><td><code>tokio::sync::mpsc::channel::&lt;isize&gt;(32)</code></td></tr><tr><td>Single-thread</td><td><code>channel&lt;int&gt;(32)</code> or <code>channel&lt;int, 32&gt;</code></td><td><code>local_channel::mpsc::channel::&lt;isize&gt;()</code> — unbounded</td></tr><tr><td>Kernel (<code>channel&lt;T, N&gt;</code>)</td><td><code>channel&lt;int, 32&gt;</code></td><td><code>kernel_channel::&lt;isize, 32&gt;()</code> → <code>KernelSender/Receiver&lt;isize, 32&gt;</code></td></tr><tr><td>Kernel (<code>channel&lt;T&gt;(cap)</code>)</td><td><code>channel&lt;int&gt;(32)</code></td><td><code>dyn_kernel_channel::&lt;isize&gt;(32)</code> → <code>DynKernelSender/Receiver&lt;isize&gt;</code></td></tr></tbody></table>
 <p>In single-thread mode (<code>--threading single</code>), <code>channel</code> maps to <code>local_channel::mpsc</code> instead of tokio mpsc. <code>local_channel</code> is <strong>unbounded</strong> — the capacity argument is accepted syntactically but has no effect at runtime.</p>
 <h3 id="sending-receiving-and-the-full-example">Sending, receiving, and the full example</h3>
-<div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="co">// let tx, rx = channel&lt;int&gt;(4)</span>
-<span class="kw">let</span> (tx, <span class="kw">mut</span> rx) = tokio::sync::mpsc::channel::&lt;isize&gt;(<span class="nb">4</span>);
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> tx, rx = <span class="kw">channel</span>&lt;<span class="kt">int</span>&gt;(<span class="nb">4</span>)
+tx.<span class="fn">send</span>(v)
+<span class="kw">for</span> n <span class="kw">in</span> rx:
+    ...</code></pre></div>
+<div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> (tx, <span class="kw">mut</span> rx) = tokio::sync::mpsc::channel::&lt;isize&gt;(<span class="nb">4</span>);
 
-<span class="co">// tx.send(v)</span>
 tx.<span class="fn">send</span>(v).<span class="kw">await</span>.<span class="fn">unwrap</span>();
 
-<span class="co">// for n in rx:</span>
 <span class="kw">while</span> <span class="kw">let</span> <span class="kw">Some</span>(n) = rx.<span class="fn">recv</span>().<span class="kw">await</span> { … }</code></pre></div>
 <p>Functions that contain a <code>channel(…)</code> call or a <code>task:</code> expression are automatically marked <code>#[tokio::main] async</code>.</p>
 <p><strong>Rules:</strong></p>
@@ -1048,6 +1363,9 @@ tx.<span class="fn">send</span>(v).<span class="kw">await</span>.<span class="fn
 <h3 id="other-channel-kinds--rust-types">Other channel kinds → Rust types</h3>
 <table><thead><tr><th>Boring</th><th>Tokio (multi-thread)</th><th>Single-thread</th><th>Use case</th></tr></thead><tbody><tr><td><code>oneshot&lt;T&gt;()</code></td><td><code>tokio::sync::oneshot</code></td><td><code>tokio::sync::oneshot</code></td><td>Single response — request/reply</td></tr><tr><td><code>broadcast&lt;T&gt;(cap)</code></td><td><code>tokio::sync::broadcast</code></td><td><code>local_broadcast</code> (<code>!Send</code>)</td><td>Fan-out to N independent consumers</td></tr><tr><td><code>watch&lt;T&gt;(initial)</code></td><td><code>tokio::sync::watch</code></td><td><code>tokio::sync::watch</code></td><td>Observable current value</td></tr></tbody></table>
 <h4 id="oneshott--single-shot-response"><code>oneshot&lt;T&gt;()</code> — single-shot response</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> tx, rx = oneshot&lt;<span class="kt">int</span>&gt;()
+<span class="kw">task</span>: tx.<span class="fn">send</span>(<span class="nb">42</span>)
+<span class="kw">let</span> result = rx.value</code></pre></div>
 <p><strong>Rust equivalent</strong></p>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> (tx, rx) = tokio::sync::oneshot::channel::&lt;isize&gt;();
 tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { tx.<span class="fn">send</span>(<span class="nb">42</span>).<span class="fn">ok</span>(); });
@@ -1055,6 +1373,11 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 <table><thead><tr><th>Operation</th><th>Boring</th><th>Rust emitted</th></tr></thead><tbody><tr><td>Create</td><td><code>let tx, rx = oneshot&lt;T&gt;()</code></td><td><code>tokio::sync::oneshot::channel::&lt;T&gt;()</code></td></tr><tr><td>Send</td><td><code>tx.send(v)</code></td><td><code>tx.send(v).ok()</code> — non-async, consumes <code>tx</code></td></tr><tr><td>Receive</td><td><code>rx.value</code> or <code>rx.recv()</code></td><td><code>rx.await.unwrap()</code> — consumes <code>rx</code></td></tr></tbody></table>
 <p>Both endpoints are <code>Send</code>. The same backend (<code>tokio::sync::oneshot</code>) is used in both single-thread and multi-thread mode.</p>
 <h4 id="broadcasttcap--fan-out"><code>broadcast&lt;T&gt;(cap)</code> — fan-out</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> tx, rx = broadcast&lt;<span class="kt">string</span>&gt;(<span class="nb">16</span>)
+<span class="kw">let</span> rx2 = tx.<span class="fn">subscribe</span>()
+...
+<span class="kw">for</span> msg <span class="kw">in</span> rx:  print <span class="s">"rx1: <span class="si">{msg}</span>"</span>
+<span class="kw">for</span> msg <span class="kw">in</span> rx2: print <span class="s">"rx2: <span class="si">{msg}</span>"</span></code></pre></div>
 <p><strong>Rust equivalent (multi-thread)</strong></p>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> (tx, <span class="kw">mut</span> rx) = tokio::sync::broadcast::channel::&lt;<span class="kw">Arc</span>&lt;str&gt;&gt;(<span class="nb">16</span>);
 <span class="kw">let</span> <span class="kw">mut</span> rx2 = tx.<span class="fn">subscribe</span>();
@@ -1063,6 +1386,10 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 <span class="kw">while</span> <span class="kw">let</span> <span class="kw">Ok</span>(msg) = rx2.<span class="fn">recv</span>().<span class="kw">await</span> { <span class="fm">println!</span>(<span class="s">&quot;rx2: {}&quot;</span>, msg); }</code></pre></div>
 <table><thead><tr><th>Operation</th><th>Boring</th><th>Rust emitted</th></tr></thead><tbody><tr><td>Create</td><td><code>let tx, rx = broadcast&lt;T&gt;(cap)</code></td><td><code>tokio::sync::broadcast::channel::&lt;T&gt;(cap)</code></td></tr><tr><td>Add consumer</td><td><code>let rx2 = tx.subscribe()</code></td><td><code>tx.subscribe()</code></td></tr><tr><td>Send</td><td><code>tx.send(v)</code></td><td><code>tx.send(v).ok()</code> — non-async</td></tr><tr><td>Receive</td><td><code>rx.recv()</code></td><td><code>rx.recv().await.unwrap()</code></td></tr><tr><td>Iterate</td><td><code>for msg in rx:</code></td><td><code>while let Ok(msg) = rx.recv().await {</code></td></tr><tr><td>Poll ready</td><td><code>f.done</code></td><td><code>tokio::time::timeout(Duration::ZERO, rx.recv()).await.is_ok()</code></td></tr></tbody></table>
 <p><strong>Single-thread mode</strong> — broadcast maps to an inlined <code>local_broadcast</code> primitive (emitted as a prelude in the generated file). It uses <code>Rc&lt;RefCell&lt;VecDeque&lt;T&gt;&gt;&gt;</code> per subscriber slot and <code>tokio::sync::Notify</code> for wakeups. The only bound on <code>T</code> is <code>Clone</code>. The API is identical at the Boring level; only the emitted Rust differs:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> tx, rx = broadcast&lt;<span class="kt">string</span>&gt;(<span class="nb">16</span>)
+<span class="kw">let</span> rx2 = tx.<span class="fn">subscribe</span>()
+tx.<span class="fn">send</span>(<span class="s">"hello"</span>)
+<span class="kw">for</span> msg <span class="kw">in</span> rx: ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="co">// single-thread broadcast — emitted by the transpiler</span>
 <span class="kw">let</span> tx = local_broadcast::&lt;<span class="kw">Arc</span>&lt;str&gt;&gt;();
 <span class="kw">let</span> <span class="kw">mut</span> rx = tx.<span class="fn">subscribe</span>();
@@ -1073,6 +1400,12 @@ tx.<span class="fn">send</span>(<span class="kw">Arc</span>::<span class="fn">fr
 <span class="kw">while</span> <span class="kw">let</span> <span class="kw">Some</span>(msg) = rx.<span class="fn">recv</span>().<span class="kw">await</span> { … }</code></pre></div>
 <p>The capacity argument is accepted but has no effect for <code>local_broadcast</code> (the buffer grows dynamically).</p>
 <h4 id="watchtinitial--observable-value"><code>watch&lt;T&gt;(initial)</code> — observable value</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> tx, rx = watch&lt;<span class="kt">int</span>&gt;(<span class="nb">0</span>)
+...
+<span class="kw">for</span> val <span class="kw">in</span> rx:
+    print <span class="s">"changed: <span class="si">{val}</span>"</span>
+    <span class="kw">if</span> val &gt;= <span class="nb">2</span>: <span class="kw">break</span>
+print <span class="s">"current: <span class="si">{rx.value}</span>"</span></code></pre></div>
 <p><strong>Rust equivalent</strong></p>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> (tx, <span class="kw">mut</span> rx) = tokio::sync::watch::channel::&lt;isize&gt;(<span class="nb">0</span>);
 <span class="co">// ...</span>
@@ -1087,13 +1420,14 @@ tx.<span class="fn">send</span>(<span class="kw">Arc</span>::<span class="fn">fr
 <hr>
 <h3 id="task-handles--joinhandle">Task handles → <code>JoinHandle</code></h3>
 <p><code>task f()</code> spawns via <code>tokio::spawn</code> and the handle Boring exposes is backed by a <code>tokio::task::JoinHandle&lt;T&gt;</code>.</p>
-<div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="co">// let f1 = task fetch_users()</span>
-<span class="kw">let</span> f1 = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch_users</span>().<span class="kw">await</span> });
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> f1 = <span class="kw">task</span> <span class="fn">fetch_users</span>()
+<span class="kw">let</span> users = f1.value
 
-<span class="co">// let users = f1.value</span>
+<span class="kw">let</span> users2, products2 = <span class="fn">join</span>(<span class="kw">task</span> <span class="fn">fetch_users</span>(), <span class="kw">task</span> <span class="fn">fetch_products</span>())</code></pre></div>
+<div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> f1 = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch_users</span>().<span class="kw">await</span> });
+
 <span class="kw">let</span> users = f1.<span class="kw">await</span>.<span class="fn">expect</span>(<span class="s">&quot;task panicked&quot;</span>);
 
-<span class="co">// let users2, products2 = join(task fetch_users(), task fetch_products())</span>
 <span class="kw">let</span> (__jh0, __jh1) = tokio::<span class="fm">join!</span>(
     tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch_users</span>().<span class="kw">await</span> }),
     tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch_products</span>().<span class="kw">await</span> }),
@@ -1102,8 +1436,11 @@ tx.<span class="fn">send</span>(<span class="kw">Arc</span>::<span class="fn">fr
 <span class="kw">let</span> products2 = __jh1?;</code></pre></div>
 <p>Inside a <code>throws</code> function <code>.value</code> becomes <code>.await?</code>; elsewhere it becomes <code>.await.unwrap()</code>.</p>
 <h3 id="futuret--polling-and-cancellation-codegen"><code>Future&lt;T&gt;</code> → polling and cancellation codegen</h3>
-<div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="co">// let f = task compute(21)</span>
-<span class="kw">let</span> f = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">compute</span>(<span class="nb">21</span>).<span class="kw">await</span> });
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> f = <span class="kw">task</span> <span class="fn">compute</span>(<span class="nb">21</span>)
+f.done
+f.<span class="fn">value</span>(.<span class="fn">fromSecs</span>(<span class="nb">5</span>))
+f.<span class="fn">cancel</span>()</code></pre></div>
+<div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> f = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">compute</span>(<span class="nb">21</span>).<span class="kw">await</span> });
 
 <span class="co">// f.done</span>
 tokio::time::<span class="fn">timeout</span>(std::time::<span class="kt">Duration</span>::<span class="kt">ZERO</span>, f).<span class="kw">await</span>.<span class="fn">is_ok</span>()
@@ -1116,6 +1453,13 @@ tokio::time::<span class="fn">timeout</span>(<span class="kt">Duration</span>::<
 __cancel_f.<span class="fn">cancel</span>()</code></pre></div>
 <h3 id="wait--tokiotimesleep"><code>wait</code> → <code>tokio::time::sleep</code></h3>
 <p><code>wait dur</code> is equivalent to <code>tokio::time::sleep(dur).await</code>.</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">task</span> <span class="fn">monitor</span>():
+    <span class="kw">var</span> ticks = <span class="nb">0</span>
+    <span class="kw">loop</span>:
+        wait Duration.<span class="fn">fromSecs</span>(<span class="nb">1</span>)
+        ticks += <span class="nb">1</span>
+        log.<span class="fn">info</span>(<span class="s">"heartbeat #<span class="si">{ticks}</span>"</span>)
+        <span class="kw">if</span> ticks &gt;= <span class="nb">5</span>: <span class="kw">break</span></code></pre></div>
 <p><strong>Rust equivalent</strong></p>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">async</span> <span class="kw">fn</span> <span class="fn">monitor</span>() {
     <span class="kw">let</span> <span class="kw">mut</span> ticks: isize = <span class="nb">0</span>;
@@ -1138,6 +1482,8 @@ __cancel_f.<span class="fn">cancel</span>()</code></pre></div>
 <p>This maps directly to <code>(SystemTime::now().duration_since(UNIX_EPOCH)?).as_secs()</code>. As for other operations known to return <code>Result</code>, Boring inserts the Rust propagation <code>?</code> inside a <code>throws</code> function; source-level <code>?.</code> remains the optional-chaining operator.</p>
 <h4 id="taskduration-body--built-in-timeout-codegen"><code>task(Duration): body</code> — built-in timeout codegen</h4>
 <p><code>task(dur): body</code> is equivalent to spawning <code>tokio::spawn(async move { tokio::time::timeout(dur, body).await? })</code>.</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> f = <span class="kw">task</span>(Duration.<span class="fn">fromSecs</span>(<span class="nb">5</span>)): <span class="fn">fetch</span>(url)
+<span class="kw">let</span> res = f.value</code></pre></div>
 <p><strong>Rust equivalent</strong></p>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> f = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> {
     tokio::time::<span class="fn">timeout</span>(<span class="kt">Duration</span>::<span class="fn">from_secs</span>(<span class="nb">5</span>), <span class="kw">async</span> <span class="kw">move</span> {
@@ -1147,11 +1493,12 @@ __cancel_f.<span class="fn">cancel</span>()</code></pre></div>
 <span class="co">// f.await.unwrap()?  →  T or Error::Expired</span></code></pre></div>
 <h3 id="timeout--tokiotimetimeout--timeout_at--select"><code>timeout</code> → <code>tokio::time::timeout</code> / <code>timeout_at</code> / <code>select!</code></h3>
 <p>The transpiler picks <code>timeout</code> or <code>timeout_at</code> based on the type of the first argument (<code>Duration</code> vs. <code>Instant</code>):</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="fn">timeout</span>(Duration.<span class="fn">fromSecs</span>(<span class="nb">5</span>)): <span class="fn">fetch</span>(url)
+<span class="fn">timeout</span>(Instant.<span class="fn">now</span>() + Duration.<span class="fn">fromSecs</span>(<span class="nb">5</span>)): <span class="fn">fetch</span>(url)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="co">// Duration → tokio::time::timeout(dur, …).await?</span>
-<span class="co">// timeout(Duration.fromSecs(5)): fetch(url)</span>
-
 <span class="co">// Inline Instant → tokio::time::timeout_at(instant, …).await?</span>
-<span class="co">// timeout(Instant.now() + Duration.fromSecs(5)): fetch(url)</span></code></pre></div>
+tokio::time::<span class="fn">timeout</span>(dur, <span class="fn">fetch</span>(url)).<span class="kw">await</span>?
+tokio::time::<span class="fn">timeout_at</span>(instant, <span class="fn">fetch</span>(url)).<span class="kw">await</span>?</code></pre></div>
 <p>Inside a <strong>cancellable</strong> <code>task</code> function (one that can receive <code>.cancel()</code>), <code>timeout</code> races three branches simultaneously using <code>select!</code>: the future itself, the timer, and the cancellation token. Both expiry and cancellation throw distinct typed errors (<code>Error.Expired</code> / <code>Error.Cancelled</code>).</p>
 <table><thead><tr><th>Boring</th><th>Generated Rust</th></tr></thead><tbody><tr><td><code>timeout(dur): f()</code></td><td><code>tokio::time::timeout(dur, f()).await?</code></td></tr><tr><td><code>timeout(Instant.now() + d): f()</code></td><td><code>tokio::time::timeout_at(instant, f()).await?</code></td></tr><tr><td><code>timeout(deadline, (): f())</code> <em>(Instant variable)</em></td><td><code>tokio::time::timeout_at(deadline, f()).await?</code></td></tr><tr><td><em>(in cancellable)</em> <code>timeout(dur): f()</code></td><td><code>tokio::select! { r = f() =&gt; Ok(r), _ = sleep(dur) =&gt; Err(Expired), _ = cancel =&gt; Err(Cancelled) }?</code></td></tr></tbody></table>
 <hr>
@@ -1164,13 +1511,19 @@ __cancel_f.<span class="fn">cancel</span>()</code></pre></div>
 <p><strong>Qualifier passing semantics and mutability, with their Rust shape:</strong></p>
 <table><thead><tr><th>Qualifier</th><th>Rust shape passed</th><th>Mutability</th></tr></thead><tbody><tr><td><code>&#x27;shared</code></td><td><code>&amp;Arc&lt;T&gt;</code> — no refcount increment</td><td>forbidden — immutable shared ref</td></tr><tr><td><code>&#x27;actor</code></td><td><code>&amp;Arc&lt;Mutex&lt;T&gt;&gt;</code> — no refcount increment</td><td>interior mutability — exclusive lock (<code>Mutex</code>)</td></tr><tr><td><code>&#x27;guard</code></td><td><code>&amp;Arc&lt;RwLock&lt;T&gt;&gt;</code> — no refcount increment</td><td>interior mutability — shared reads / exclusive writes (<code>RwLock</code>)</td></tr><tr><td><code>&#x27;inline</code></td><td>move</td><td>determined by <code>let</code>/<code>mut</code>/<code>var</code></td></tr><tr><td><code>&#x27;owned</code></td><td>move</td><td>determined by <code>let</code>/<code>mut</code>/<code>var</code></td></tr></tbody></table>
 <h3 id="observed--generated-shape"><code>&#x27;observed</code> — generated shape</h3>
-<p>Conceptually:</p>
+<p>For a <code>T&#x27;inline&#x27;observed</code> (or <code>&#x27;owned&#x27;observed</code>, <code>&#x27;actor&#x27;observed</code>, <code>&#x27;guard&#x27;observed</code>) binding or field, the transpiler wraps the value in <code>BoringObserved&lt;V&gt;</code>, conceptually:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">mut</span> count<span class="lf">&#x27;inline</span><span class="lf">&#x27;observed</span> = <span class="nb">0</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">struct</span> <span class="kt">BoringObserved</span>&lt;<span class="kt">V</span>&gt; { value: <span class="kt">V</span>, subscribers: /* separate, independently-locked list of callbacks */ }</code></pre></div>
 <p><code>V</code> is exactly whatever the base qualifier alone would already produce (see the table above) — <code>&#x27;inline&#x27;observed</code>/<code>&#x27;owned&#x27;observed</code> need no sharing at all, so <code>subscribers</code> is a plain local list; <code>&#x27;actor&#x27;observed</code>/<code>&#x27;guard&#x27;observed</code> need <code>subscribers</code> to be its own ref-counted, lockable storage too, kept <strong>separate</strong> from <code>value</code>&#x27;s own lock (if any) specifically so <code>.value</code> stays a plain, cheap field access that never touches <code>subscribers</code>.</p>
 <p><code>&#x27;shared&#x27;observed</code> is rejected at the type level: <code>&#x27;shared</code> lowers to a bare <code>Rc&lt;T&gt;</code>/<code>Arc&lt;T&gt;</code>, which has no lock for a write to hook a notification onto.</p>
 <h3 id="observed--auto-derive-interaction"><code>&#x27;observed</code> — auto-derive interaction</h3>
 <p><code>BoringObserved&lt;V&gt;</code> has its own hand-written <code>Clone</code>/<code>Debug</code>/<code>PartialEq</code>/<code>Default</code> impls, each bounded only on <code>V</code> (never on its internal subscriber-list bookkeeping, which is always <code>Rc</code>/<code>Arc</code>-based regardless of base qualifier and so never needs a bound of its own). A containing struct&#x27;s auto-derived <code>Clone</code>/<code>Debug</code>/<code>PartialEq</code> therefore works for an <code>&#x27;observed</code> field of any base exactly when <code>V</code> itself satisfies the same trait — always true for <code>&#x27;actor&#x27;observed</code>/<code>&#x27;guard&#x27;observed</code> (<code>V</code> is <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>/<code>Arc&lt;RwLock&lt;T&gt;&gt;</code>, never conditional on <code>T</code>), and true for <code>&#x27;inline&#x27;observed</code>/<code>&#x27;owned&#x27;observed</code> whenever the wrapped struct <code>T</code> itself would already get that trait (the ordinary case). No separate &quot;does the wrapped struct actually implement Clone&quot; recursive check was added for this — Boring has no such recursive check for an ordinary non-observed nested struct field either (a pre-existing, orthogonal gap, not something this extension needs to fix on its own). In non-async multi-thread mode specifically, a struct with an <code>&#x27;actor&#x27;observed</code>/ <code>&#x27;guard&#x27;observed</code> field skips <code>PartialEq</code> (mirroring the pre-existing exclusion for a plain <code>&#x27;actor</code>/<code>&#x27;guard</code> field in that same mode — <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>/ <code>Arc&lt;RwLock&lt;T&gt;&gt;</code> has none there either).</p>
 <h3 id="static--rust-equivalent"><code>&#x27;static</code> — Rust equivalent</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> Config<span class="lf">&#x27;static</span> APP_CONFIG = <span class="fn">Config</span>(debug = <span class="kw">false</span>)
+
+<span class="kw">def</span> <span class="fn">show</span>(Config<span class="lf">&#x27;static</span> cfg): print <span class="s">"debug: <span class="si">{cfg.debug}</span>"</span>
+
+<span class="fn">show</span>(APP_CONFIG)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">static</span> <span class="kt">APP_CONFIG</span>: std::sync::<span class="kt">LazyLock</span>&lt;<span class="kt">Config</span>&gt; =
     std::sync::<span class="kt">LazyLock</span>::<span class="fn">new</span>(|| <span class="kt">Config</span> { debug: <span class="kw">false</span> });
 
@@ -1197,6 +1550,11 @@ boring build --threading single|multi  # concurrency model (default: multi)</cod
 <h3 id="weak-references--rust-equivalent">Weak references — Rust equivalent</h3>
 <table><thead><tr><th>Qualifier</th><th>Rust type (multi)</th></tr></thead><tbody><tr><td><code>T&#x27;shared&#x27;weak</code></td><td><code>std::sync::Weak&lt;T&gt;</code></td></tr><tr><td><code>T&#x27;actor&#x27;weak</code></td><td><code>std::sync::Weak&lt;Mutex&lt;T&gt;&gt;</code></td></tr><tr><td><code>T&#x27;guard&#x27;weak</code></td><td><code>std::sync::Weak&lt;RwLock&lt;T&gt;&gt;</code></td></tr></tbody></table>
 <p><strong>Assigning</strong> a strong reference to a weak binding calls <code>Rc::downgrade</code> or <code>Arc::downgrade</code>. Calling <strong><code>.upgrade()</code></strong> calls the matching <code>Weak::upgrade</code>, returning the strong reference or <code>nil</code> (<code>None</code>) if the object was already dropped.</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> Resource<span class="lf">&#x27;shared</span> strong = <span class="fn">Resource</span>(label = <span class="s">"config.toml"</span>)
+<span class="kw">let</span> Resource<span class="lf">&#x27;shared</span><span class="lf">&#x27;weak</span> w1 = strong
+
+<span class="kw">let</span> r = w1.<span class="fn">upgrade</span>()!
+print r.label</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> strong: <span class="kw">Arc</span>&lt;<span class="kt">Resource</span>&gt; = <span class="kw">Arc</span>::<span class="fn">new</span>(<span class="kt">Resource</span> { label: <span class="kw">Arc</span>::<span class="fn">from</span>(<span class="s">&quot;config.toml&quot;</span>) });
 <span class="kw">let</span> w1: std::sync::<span class="kw">Weak</span>&lt;<span class="kt">Resource</span>&gt; = <span class="kw">Arc</span>::<span class="fn">downgrade</span>(&amp;strong);
 
@@ -1222,11 +1580,18 @@ print c.value   <span class="co"># 3</span></code></pre></div>
 <p>Outside a <code>with</code> block, a <code>T&#x27;actor</code>/<code>T&#x27;guard</code> value acquires and releases its lock <strong>once per method call or field access</strong> — <code>c.increment()</code> transpiles to <code>c.lock().unwrap().increment()</code>. <code>with</code> holds the <code>MutexGuard</code>/<code>RwLockGuard</code> across the whole block instead of re-acquiring it per statement. <code>&#x27;actor</code>/ <code>&#x27;actor&#x27;task</code> always acquire the same <code>Mutex</code> either way — a <code>Mutex</code> has no shared-read mode, so the compiler&#x27;s read/write scan only decides which method calls are legal inside the block (<code>def</code> vs <code>req</code>), not what gets locked; <code>&#x27;guard</code>&#x27;s <code>RwLock</code> does distinguish <code>.read()</code> from <code>.write()</code> based on that scan.</p>
 <h3 id="built-in-type-aliases--rust-equivalent">Built-in type aliases — Rust equivalent</h3>
 <p>Primitives (<code>int</code>, <code>uint</code>, <code>float</code>, <code>bool</code>) are always <code>Copy</code> Rust types — they carry no qualifier. <code>string</code> always compiles to <code>Rc&lt;str&gt;</code> (single-thread) or <code>Arc&lt;str&gt;</code> (multi-thread).</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> <span class="kt">int</span> x  = <span class="nb">42</span>
+<span class="kw">let</span> <span class="kt">uint</span> n = <span class="nb">100</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> x: isize = <span class="nb">42</span>;
 <span class="kw">let</span> n: usize = <span class="nb">100</span>;</code></pre></div>
 <hr>
 <h3 id="defer--rust">Defer → Rust</h3>
 <p><code>defer</code> blocks are hoisted to run just before every return path of the enclosing function, in LIFO order:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">string</span> <span class="fn">with_cleanup</span>():
+    <span class="kw">var</span> log = <span class="s">""</span>
+    <span class="kw">defer</span>: log = <span class="s">"<span class="si">{log}</span>+closed"</span>
+    log = <span class="s">"open+work"</span>
+    log</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">with_cleanup</span>() -&gt; <span class="kw">Arc</span>&lt;str&gt; {
     <span class="kw">let</span> <span class="kw">mut</span> log = <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(<span class="s">&quot;&quot;</span>);
     <span class="co">// body</span>
@@ -1238,18 +1603,30 @@ print c.value   <span class="co"># 3</span></code></pre></div>
 }</code></pre></div>
 <h3 id="tasks-async--rust">Tasks (Async) → Rust</h3>
 <h4 id="declaring-a-task-function">Declaring a <code>task</code> function</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">task</span> <span class="kt">int</span> <span class="fn">fetch</span>(<span class="kt">int</span> a, <span class="kt">int</span> b): a + b</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">async</span> <span class="kw">fn</span> <span class="fn">fetch</span>(a: isize, b: isize) -&gt; isize { a + b }</code></pre></div>
 <h4 id="spawning-a-task--task-expr--task-expr">Spawning a task — <code>task expr</code> / <code>task: expr</code></h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> f1 = <span class="kw">task</span> <span class="fn">fetch</span>(<span class="nb">10</span>, <span class="nb">20</span>)
+<span class="kw">let</span> f2 = <span class="kw">task</span> <span class="fn">fetch</span>(<span class="nb">99</span>, <span class="nb">1</span>)
+<span class="kw">let</span> f3 = <span class="kw">task</span>: <span class="fn">fetch</span>(<span class="nb">1</span>, <span class="nb">2</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> f1 = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch</span>(<span class="nb">10</span>, <span class="nb">20</span>).<span class="kw">await</span> });
 <span class="kw">let</span> f2 = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch</span>(<span class="nb">99</span>, <span class="nb">1</span>).<span class="kw">await</span> });
 <span class="kw">let</span> f3 = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch</span>(<span class="nb">1</span>, <span class="nb">2</span>).<span class="kw">await</span> });</code></pre></div>
 <h4 id="detached-task--fire-and-forget">Detached task — fire and forget</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">task</span> <span class="fn">log</span>(<span class="s">"hello"</span>)
+<span class="kw">task</span> <span class="fn">log</span>(<span class="s">"world"</span>)
+print <span class="s">"main done"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code>tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">log</span>(<span class="s">&quot;hello&quot;</span>).<span class="kw">await</span> });  <span class="co">// JoinHandle dropped → detached</span>
 tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">log</span>(<span class="s">&quot;world&quot;</span>).<span class="kw">await</span> });
 <span class="fm">println!</span>(<span class="s">&quot;main done&quot;</span>);</code></pre></div>
 <p><code>main</code> transpiles to the same <code>#[tokio::main] async fn main()</code> shown under &quot;<code>main</code> — entry point&quot; below whenever the compiler detects async usage, even without an explicit <code>task</code> qualifier on <code>main</code> itself.</p>
 <h4 id="cpu-bound-tasks--automatic-spawn_blocking">CPU-bound tasks — automatic <code>spawn_blocking</code></h4>
 <p>When <code>task</code> is applied to a function declared with <code>def</code> (synchronous), the compiler emits <code>tokio::task::spawn_blocking</code> instead of <code>tokio::spawn</code>. No annotation is needed — the function&#x27;s declaration (<code>task</code> vs <code>def</code>) tells the compiler everything:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> f1 = <span class="kw">task</span> <span class="fn">fetch</span>(url)       <span class="co"># fetch is `task` → tokio::spawn</span>
+<span class="kw">let</span> f2 = <span class="kw">task</span> <span class="fn">compress</span>(<span class="kw">data</span>)   <span class="co"># compress is `def` → tokio::task::spawn_blocking</span>
+
+print f1.value
+print f2.value</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> f1 = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch</span>(url).<span class="kw">await</span> });
 <span class="kw">let</span> f2 = tokio::task::<span class="fn">spawn_blocking</span>(<span class="kw">move</span> || <span class="fn">compress</span>(data));
 
@@ -1258,6 +1635,16 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 <table><thead><tr><th>Function declared as</th><th><code>task f(args)</code> emits</th></tr></thead><tbody><tr><td><code>task f(…):</code> (async)</td><td><code>tokio::spawn(async move { f(args).await })</code></td></tr><tr><td><code>def f(…):</code> (sync)</td><td><code>tokio::task::spawn_blocking(move || f(args))</code></td></tr></tbody></table>
 <p>Block-form <code>task: { ... }</code> always uses <code>tokio::spawn</code>, since a block may contain channel sends, actor method calls, or other async operations that look synchronous but require the async runtime. A block that is purely synchronous and extracted into a named <code>def</code> function is auto-detected and routed to <code>spawn_blocking</code> as shown above.</p>
 <h4 id="awaiting-a-future--value-and-wait">Awaiting a future — <code>.value</code> and <code>.wait</code></h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">task</span> <span class="kt">int</span> <span class="fn">compute</span>(<span class="kt">int</span> n): n * n
+
+<span class="kw">def</span> <span class="fn">main</span>():
+    <span class="kw">let</span> f = <span class="kw">task</span> <span class="fn">compute</span>(<span class="nb">7</span>)
+    <span class="kw">let</span> result = f.value
+    print result
+
+    <span class="kw">let</span> fn = <span class="kw">task</span> <span class="fn">notify</span>(<span class="s">"ping"</span>)
+    fn.wait
+    print <span class="s">"notified"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">async</span> <span class="kw">fn</span> <span class="fn">compute</span>(n: isize) -&gt; isize { n * n }
 
 <span class="at">#[tokio::main]</span>
@@ -1271,6 +1658,10 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
     <span class="fm">println!</span>(<span class="s">&quot;notified&quot;</span>);
 }</code></pre></div>
 <h4 id="awaiting-with-a-timeout--valuedur-and-waitdur">Awaiting with a timeout — <code>.value(dur)</code> and <code>.wait(dur)</code></h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> handle = <span class="kw">task</span> <span class="fn">fetch</span>(url)
+
+<span class="kw">let</span> result = handle.<span class="fn">value</span>(dur)
+<span class="kw">let</span> result = handle.<span class="fn">value</span>(inst)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> handle = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch</span>(url).<span class="kw">await</span> });
 
 <span class="co">// f.value(dur)</span>
@@ -1279,6 +1670,14 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 <span class="co">// f.value(inst)</span>
 <span class="kw">let</span> result = tokio::time::<span class="fn">timeout_at</span>(inst, handle).<span class="kw">await</span>??;</code></pre></div>
 <h4 id="parallel-tasks">Parallel tasks</h4>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">task</span> <span class="kt">int</span> <span class="fn">fetch</span>(<span class="kt">int</span> a, <span class="kt">int</span> b): a + b
+<span class="kw">task</span> <span class="kt">string</span> <span class="fn">greet</span>(<span class="kt">string</span> name): <span class="s">"hello, <span class="si">{name}</span>"</span>
+
+<span class="kw">def</span> <span class="fn">main</span>():
+    <span class="kw">let</span> f1 = <span class="kw">task</span> <span class="fn">fetch</span>(<span class="nb">10</span>, <span class="nb">20</span>)
+    <span class="kw">let</span> f2 = <span class="kw">task</span> <span class="fn">greet</span>(<span class="s">"world"</span>)
+    print f1.value
+    print f2.value</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">async</span> <span class="kw">fn</span> <span class="fn">fetch</span>(a: isize, b: isize) -&gt; isize { a + b }
 <span class="kw">async</span> <span class="kw">fn</span> <span class="fn">greet</span>(name: &amp;str) -&gt; <span class="kw">Arc</span>&lt;str&gt; { <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(<span class="fm">format!</span>(<span class="s">&quot;hello, {}&quot;</span>, name)) }
 
@@ -1291,6 +1690,9 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 }</code></pre></div>
 <h4 id="main--entry-point"><code>main</code> — entry point</h4>
 <p><code>main</code> never needs the <code>task</code> qualifier in source — the compiler detects async usage automatically and wraps it in <code>#[tokio::main]</code> when needed:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">def</span> <span class="fn">main</span>() <span class="kw">throws</span>:
+    <span class="kw">let</span> f = <span class="kw">task</span> <span class="fn">fetch</span>(<span class="nb">1</span>, <span class="nb">2</span>)
+    print f.value</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="at">#[tokio::main]</span>
 <span class="kw">async</span> <span class="kw">fn</span> <span class="fn">main</span>() -&gt; <span class="kw">Result</span>&lt;(), <span class="kw">Box</span>&lt;<span class="kw">dyn</span> std::error::<span class="kt">Error</span>&gt;&gt; {
     <span class="kw">let</span> f = tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="kw">move</span> { <span class="fn">fetch</span>(<span class="nb">1</span>, <span class="nb">2</span>).<span class="kw">await</span> });
@@ -1300,6 +1702,13 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 <h4 id="data-capture--no-explicit-move-needed">Data capture — no explicit <code>move</code> needed</h4>
 <p>Boring analyses the variables used inside each <code>task</code> body and applies the right Rust ownership strategy automatically — no <code>move</code> keyword or explicit <code>.clone()</code> is ever written in Boring source, but the transpiler inserts the equivalent in the generated Rust:</p>
 <table><thead><tr><th>Variable type</th><th>Capture strategy</th></tr></thead><tbody><tr><td><code>int</code>, <code>float</code>, <code>bool</code></td><td>Copied into the task (Copy types)</td></tr><tr><td><code>string</code></td><td><code>Rc::clone</code> / <code>Arc::clone</code> — cheap reference count bump, no data copy</td></tr><tr><td><code>T&#x27;actor</code></td><td><code>Arc::clone</code> — the mutex is shared across the tasks</td></tr><tr><td><code>T&#x27;</code> (owned)</td><td>Moved into the task; the outer binding is invalidated</td></tr><tr><td>Array / Dict / Set without qualifier</td><td><strong>Blocked</strong> — use <code>T&#x27;shared</code> or <code>T&#x27;actor</code> instead</td></tr></tbody></table>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">task</span> <span class="kt">string</span> <span class="fn">transform</span>(<span class="kt">string</span> s): <span class="s">"done: <span class="si">{s}</span>"</span>
+
+<span class="kw">def</span> <span class="fn">main</span>():
+    <span class="kw">let</span> label = <span class="s">"hello"</span>
+    <span class="kw">let</span> f = <span class="kw">task</span> <span class="fn">transform</span>(label)
+    print label
+    print f.value</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">async</span> <span class="kw">fn</span> <span class="fn">transform</span>(s: &amp;str) -&gt; <span class="kw">Arc</span>&lt;str&gt; { <span class="kw">Arc</span>::&lt;str&gt;::<span class="fn">from</span>(<span class="fm">format!</span>(<span class="s">&quot;done: {}&quot;</span>, s)) }
 
 <span class="at">#[tokio::main]</span>
@@ -1312,6 +1721,14 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 }</code></pre></div>
 <h4 id="task-methods--self-must-be-tshared">Task methods — <code>self</code> must be <code>T&#x27;shared</code></h4>
 <p>A method marked <code>task</code> takes ownership of the receiver as <code>Arc&lt;Self&gt;</code>, so the future can safely cross thread boundaries without borrowing:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">task</span> <span class="kw">void</span> <span class="fn">run</span>():
+    print <span class="s">"worker <span class="si">{self.name}</span> processing <span class="si">{self.jobs}</span> jobs"</span>
+
+<span class="kw">def</span> <span class="fn">main</span>():
+    <span class="kw">let</span> Worker<span class="lf">&#x27;shared</span> w = <span class="fn">Worker</span>(name = <span class="s">"alice"</span>, jobs = <span class="nb">5</span>)
+    <span class="kw">let</span> f = <span class="kw">task</span> w.<span class="fn">run</span>()
+    print w.name
+    f.wait</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">async</span> <span class="kw">fn</span> <span class="fn">run</span>(<span class="kw">self</span>: <span class="kw">Arc</span>&lt;<span class="kw">Self</span>&gt;) -&gt; () {
     <span class="fm">println!</span>(<span class="s">&quot;worker {} processing {} jobs&quot;</span>, <span class="kw">self</span>.name, <span class="kw">self</span>.jobs);
 }
@@ -1326,11 +1743,19 @@ tokio::<span class="fn">spawn</span>(<span class="kw">async</span> <span class="
 <p>A plain struct (without <code>&#x27;shared</code>) cannot be used with <code>task w.method()</code> because the generated Rust would not compile: <code>tokio::spawn</code> requires <code>&#x27;static</code> bounds that a borrowed <code>&amp;self</code> cannot satisfy, so the interpreter rejects the capture at runtime to match.</p>
 <h4 id="shared-mutable-state--tactor--tactortask">Shared mutable state — <code>T&#x27;actor</code> / <code>T&#x27;actor&#x27;task</code></h4>
 <p><code>T&#x27;shared</code> compiles to <code>Arc&lt;T&gt;</code> (multi-threaded) / <code>Rc&lt;T&gt;</code> (single-threaded) — read-only shared access. <code>T&#x27;actor</code> wraps the value in <code>Arc&lt;std::sync::Mutex&lt;T&gt;&gt;</code> and inserts <code>.lock().unwrap()</code> automatically at every field access and method call. <code>T&#x27;actor&#x27;task</code> (for use inside <code>task</code> functions) instead uses <code>Arc&lt;tokio::sync::Mutex&lt;T&gt;&gt;</code> and inserts <code>.lock().await</code>, so the lock can be held across <code>.await</code> points:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">mut</span> SharedCount<span class="lf">&#x27;actor</span> c = <span class="fn">SharedCount</span>()
+c.<span class="fn">inc</span>()
+c.<span class="fn">inc</span>()
+print <span class="s">"count = <span class="si">{c.value}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> <span class="kw">mut</span> c: <span class="kw">Arc</span>&lt;std::sync::<span class="kt">Mutex</span>&lt;<span class="kt">SharedCount</span>&gt;&gt; =
     <span class="kw">Arc</span>::<span class="fn">new</span>(std::sync::<span class="kt">Mutex</span>::<span class="fn">new</span>(<span class="kt">SharedCount</span>::<span class="fn">new</span>()));
 c.<span class="fn">lock</span>().<span class="fn">unwrap</span>().<span class="fn">inc</span>();
 c.<span class="fn">lock</span>().<span class="fn">unwrap</span>().<span class="fn">inc</span>();
 <span class="fm">println!</span>(<span class="s">&quot;count = {}&quot;</span>, c.<span class="fn">lock</span>().<span class="fn">unwrap</span>().value);</code></pre></div>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">mut</span> SharedCount<span class="lf">&#x27;actor</span><span class="lf">&#x27;task</span> c = <span class="fn">SharedCount</span>()
+c.<span class="fn">inc</span>()
+c.<span class="fn">inc</span>()
+print <span class="s">"count = <span class="si">{c.value}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> <span class="kw">mut</span> c: <span class="kw">Arc</span>&lt;tokio::sync::<span class="kt">Mutex</span>&lt;<span class="kt">SharedCount</span>&gt;&gt; =
     <span class="kw">Arc</span>::<span class="fn">new</span>(tokio::sync::<span class="kt">Mutex</span>::<span class="fn">new</span>(<span class="kt">SharedCount</span>::<span class="fn">new</span>()));
 c.<span class="fn">lock</span>().<span class="kw">await</span>.<span class="fn">inc</span>();
@@ -1340,6 +1765,10 @@ c.<span class="fn">lock</span>().<span class="kw">await</span>.<span class="fn">
 <table><thead><tr><th>Qualifier</th><th>Rust type</th><th>Semantics</th></tr></thead><tbody><tr><td><code>T&#x27;shared</code></td><td><code>Arc&lt;T&gt;</code> (multi) / <code>Rc&lt;T&gt;</code> (single)</td><td>read-only shared; task methods use <code>self: Arc&lt;Self&gt;</code></td></tr><tr><td><code>T&#x27;actor</code></td><td><code>Arc&lt;std::sync::Mutex&lt;T&gt;&gt;</code></td><td>shared mutable; sync lock (<code>.lock().unwrap()</code>)</td></tr><tr><td><code>T&#x27;actor&#x27;task</code></td><td><code>Arc&lt;tokio::sync::Mutex&lt;T&gt;&gt;</code></td><td>shared mutable; async lock (<code>.lock().await</code>), safe across await points</td></tr><tr><td><code>T&#x27;guard</code></td><td><code>Arc&lt;std::sync::RwLock&lt;T&gt;&gt;</code></td><td>reader-writer; sync (<code>read()</code>/<code>write()</code>)</td></tr><tr><td><code>T&#x27;guard&#x27;task</code></td><td><code>Arc&lt;tokio::sync::RwLock&lt;T&gt;&gt;</code></td><td>reader-writer; async (<code>read().await</code>/<code>write().await</code>)</td></tr></tbody></table>
 <h4 id="read-heavy-shared-state--tguard--tguardtask">Read-heavy shared state — <code>T&#x27;guard</code> / <code>T&#x27;guard&#x27;task</code></h4>
 <p><code>T&#x27;guard</code> uses <code>RwLock</code> instead of <code>Mutex</code>. The transpiler chooses the lock mode from the method declaration: <code>req</code> methods and field reads lower to <code>.read()</code> / <code>.read().await</code> (shared, concurrent); <code>def</code> methods and field writes lower to <code>.write()</code> / <code>.write().await</code> (exclusive):</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">mut</span> Counter<span class="lf">&#x27;guard</span><span class="lf">&#x27;task</span> c = <span class="fn">Counter</span>()
+c.<span class="fn">inc</span>()
+c.<span class="fn">inc</span>()
+print <span class="s">"count = <span class="si">{c.get()}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> c: <span class="kw">Arc</span>&lt;tokio::sync::<span class="kt">RwLock</span>&lt;<span class="kt">Counter</span>&gt;&gt; =
     <span class="kw">Arc</span>::<span class="fn">new</span>(tokio::sync::<span class="kt">RwLock</span>::<span class="fn">new</span>(<span class="kt">Counter</span>::<span class="fn">new</span>()));
 c.<span class="fn">write</span>().<span class="kw">await</span>.<span class="fn">inc</span>();
@@ -1478,6 +1907,11 @@ log::<span class="fm">trace!</span>(<span class="s">&quot;entering parse_expr&qu
     print f.value                   <span class="co"># done: hello</span></code></pre></div>
 <h3 id="advanced--variable-shadowing--rust-equivalent">Advanced — Variable shadowing — Rust equivalent</h3>
 <p>Boring&#x27;s shadowing rules follow the same scoping rules as Rust and translate directly to Rust shadowing:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> val = <span class="nb">10</span>
+<span class="kw">let</span> val = <span class="s">"toto"</span>
+
+<span class="kw">let</span> n = <span class="s">"42"</span>
+<span class="kw">let</span> n = n.<span class="fn">trim</span>().<span class="fn">parse</span>().<span class="fn">unwrap_or</span>(<span class="nb">0</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> val: isize = <span class="nb">10</span>;
 <span class="kw">let</span> val: &amp;str = <span class="s">&quot;toto&quot;</span>;
 
@@ -1494,6 +1928,15 @@ log::<span class="fm">trace!</span>(<span class="s">&quot;entering parse_expr&qu
 <p><code>Type&amp;</code> is a borrow (<code>&amp;Type</code> in Rust); <code>mut Type&amp;</code> is a mutable borrow (<code>&amp;mut Type</code>) — genuine, distinct Rust types, which is why they (unlike the owned <code>mut Type</code> form) compose freely into tuples and generic arguments.</p>
 <h3 id="advanced--transient-fields-and--nil-coalescing-assignment">Advanced — <code>transient</code> fields and <code>?=</code> nil-coalescing assignment</h3>
 <p>Boring compiles <code>transient</code> fields to Rust&#x27;s <code>std::cell::Cell&lt;T&gt;</code> (for <code>Copy</code> types) or <code>std::cell::RefCell&lt;T&gt;</code> (for non-<code>Copy</code> types):</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> TextStats:
+    <span class="kt">string</span> text
+    transient <span class="kt">int</span>? _length = <span class="kw">nil</span>
+
+    <span class="kw">req</span> <span class="kt">int</span> <span class="fn">length</span>():
+        <span class="kw">if</span> <span class="kw">let</span> cached = <span class="kw">self</span>._length: <span class="kw">return</span> cached
+        <span class="kw">let</span> n = <span class="kw">self</span>.text.length
+        <span class="kw">self</span>._length = n
+        n</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">use</span> std::cell::<span class="kt">Cell</span>;
 
 <span class="kw">struct</span> <span class="kt">TextStats</span> {
@@ -1510,13 +1953,16 @@ log::<span class="fm">trace!</span>(<span class="s">&quot;entering parse_expr&qu
 }</code></pre></div>
 <p>A <code>transient</code> field with a non-<code>Copy</code> type (e.g. <code>string?</code>) uses <code>RefCell</code> in the emitted Rust.</p>
 <p><code>x ?= expr</code> maps to <code>x = x.unwrap_or_else(|| expr)</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>host ?= <span class="s">"localhost"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code>host = host.<span class="fn">unwrap_or_else</span>(|| <span class="kw">Arc</span>::<span class="fn">from</span>(<span class="s">&quot;localhost&quot;</span>));</code></pre></div>
 <h3 id="advanced--lazy-binding">Advanced — <code>lazy</code> binding</h3>
 <table><thead><tr><th></th><th><code>transient</code></th><th><code>lazy</code></th></tr></thead><tbody><tr><td>Rust</td><td><code>Cell&lt;T&gt;</code> / <code>RefCell&lt;T&gt;</code></td><td><code>std::cell::OnceCell&lt;T&gt;</code></td></tr></tbody></table>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>lazy <span class="kw">let</span> weights = <span class="fn">load_weights</span>(<span class="s">"model.bin"</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> weights: std::cell::<span class="kt">OnceCell</span>&lt;<span class="kw">Vec</span>&lt;f64&gt;&gt; = std::cell::<span class="kt">OnceCell</span>::<span class="fn">new</span>();
 weights.<span class="fn">get_or_init</span>(|| <span class="fn">load_weights</span>(<span class="s">&quot;model.bin&quot;</span>));</code></pre></div>
 <h3 id="advanced--struct-spread--other">Advanced — Struct spread — <code>..other</code></h3>
 <p>Translates to Rust&#x27;s struct update syntax:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> prod = <span class="fn">Config</span>(host = <span class="s">"prod.example.com"</span>, tls = <span class="kw">true</span>, ..defaults)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">let</span> prod = <span class="kt">Config</span> { host: <span class="s">&quot;prod.example.com&quot;</span>.<span class="fn">to_string</span>(), tls: <span class="kw">true</span>, ..defaults.<span class="fn">clone</span>() };</code></pre></div>
 <h3 id="advanced--external-typed-top-level-constants">Advanced — External-typed top-level constants</h3>
 <p>A top-level <code>let</code> whose initializer is a scalar literal always transpiles to a plain Rust <code>const</code>:</p>
@@ -1526,8 +1972,10 @@ weights.<span class="fn">get_or_init</span>(|| <span class="fn">load_weights</sp
 <div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> PADDLE_COLOR = Color.<span class="fn">srgb</span>(<span class="nb">0.3</span>, <span class="nb">0.3</span>, <span class="nb">0.7</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">const</span> <span class="kt">PADDLE_COLOR</span>: <span class="kt">Color</span> = <span class="kt">Color</span>::<span class="fn">srgb</span>(<span class="nb">0.3</span>, <span class="nb">0.3</span>, <span class="nb">0.7</span>);</code></pre></div>
 <p>A call that <strong>isn&#x27;t</strong> on that list falls back to a lazily-initialized <code>static</code>, since guessing <code>const</code> and being wrong is a <code>cargo build</code> error (<code>E0015</code>) that only surfaces long after <code>boring build</code> already reported success:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">let</span> PADDLE_SIZE = Point2.<span class="kw">new</span>(<span class="nb">120.0</span>, <span class="nb">20.0</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">static</span> <span class="kt">PADDLE_SIZE</span>: std::sync::<span class="kt">LazyLock</span>&lt;<span class="kt">Point2</span>&gt; = std::sync::<span class="kt">LazyLock</span>::<span class="fn">new</span>(|| <span class="kt">Point2</span>::<span class="fn">new</span>(<span class="nb">120.0</span>, <span class="nb">20.0</span>));</code></pre></div>
 <p><strong>The trap</strong>: <code>LazyLock&lt;T&gt;</code> implements <code>Deref&lt;Target = T&gt;</code>, so Rust auto-derefs it for free at a method-call receiver or a <code>.field</code> read — <code>PADDLE_SIZE.x</code>, <code>SPAWN_DELAY.as_secs()</code> work with no changes. It does <strong>not</strong> auto-deref at a struct-literal field value, a by-value function argument, or a return position — those need the exact type <code>T</code>, and Rust never inserts a <code>Deref</code> coercion for an owned value, only for references. Using the bare identifier there compiles under <code>boring build</code> but fails a real <code>cargo build</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>commands.<span class="fn">spawn</span>(<span class="fn">Sprite</span>(color = PADDLE_SIZE, _))   <span class="co"># fails cargo build without .pointee</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code>commands.<span class="fn">spawn</span>(<span class="kt">Sprite</span> { color: <span class="kt">PADDLE_SIZE</span>, ..<span class="kt">Default</span>::<span class="fn">default</span>() });
 <span class="co">//                              ^^^^^^^^^^^ expected `Point2`, found `LazyLock&lt;Point2&gt;`</span></code></pre></div>
 <p>Reach for the <code>.pointee</code> postfix deref at exactly that call site:</p>
@@ -1647,6 +2095,13 @@ include = [&quot;../boring-bevylib/derives.toml&quot;]  # shared declarations, s
 <p><strong><code>ext Foo as Trait:</code> cannot use a derive-macro name.</strong> An <code>ext</code> block attaches to a type defined elsewhere — Rust has no way to retroactively add <code>#[derive(...)]</code> to an already-declared <code>struct</code>/<code>enum</code>. Declare the derive on the type&#x27;s own <code>struct</code>/<code>enum</code> header (or via <code>@derive(...)</code>) instead; <code>boring build</code> rejects the <code>ext</code> form with an error rather than silently emitting a broken <code>impl</code>.</p>
 <h3 id="advanced--thiserror-integration">Advanced — <code>thiserror</code> integration</h3>
 <p>When any enum variant carries an <code>@error</code> attribute, the transpiler automatically adds <code>#[derive(Debug, thiserror::Error)]</code> to the enum and <code>thiserror = &quot;1&quot;</code> to the generated <code>Cargo.toml</code>. No <code>@derive(thiserror::Error)</code> is needed on the enum itself.</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">enum</span> AppError:
+    <span class="at">@error</span>(<span class="s">"file not found: <span class="si">{0}</span>"</span>)
+    <span class="fn">NotFound</span>(<span class="kt">string</span> path)
+    <span class="at">@error</span>(<span class="s">"permission denied"</span>)
+    Denied
+    <span class="at">@error</span>(<span class="s">"io error: <span class="si">{0}</span>"</span>)
+    <span class="fn">Io</span>(<span class="kt">string</span> msg)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="at">#[derive(Debug, thiserror::Error)]</span>
 <span class="kw">enum</span> <span class="kt">AppError</span> {
     <span class="at">#[error(&quot;file not found: {0}&quot;)]</span>
@@ -1661,6 +2116,12 @@ include = [&quot;../boring-bevylib/derives.toml&quot;]  # shared declarations, s
 <table><thead><tr><th>Syntax</th><th>Works with <code>throws</code></th><th>Works with <code>def Result&lt;T,E&gt;</code></th><th>Notes</th></tr></thead><tbody><tr><td><code>try f() else d</code></td><td>✓</td><td>✓</td><td>any mix of inline/block bodies; <code>error</code> bound in else</td></tr><tr><td><code>try? f()</code></td><td>✓</td><td>✓</td><td>emits <code>.ok()</code> — <code>Result&lt;T,E&gt;</code> → <code>Option&lt;T&gt;</code>; no <code>error</code> binding</td></tr><tr><td><code>try: block else …</code></td><td>✓</td><td>✓</td><td>block try body; same <code>error</code> binding rules</td></tr><tr><td><code>try:</code> … <code>catch:</code> (untyped)</td><td>✓</td><td>✓</td><td>statement; <code>error</code> bound as string via <code>to_string()</code></td></tr><tr><td><code>try:</code> … <code>catch String e:</code> (typed)</td><td>✓</td><td>✗</td><td>typed <code>catch</code> dispatches via <code>BoringError</code> downcast — does not match errors from <code>def Result&lt;T,E&gt;</code> functions</td></tr><tr><td><code>if let Ok(v) = f():</code></td><td>—</td><td>✓</td><td>idiomatic pattern for <code>def Result&lt;T,E&gt;</code></td></tr><tr><td><code>if let Err(e) = f():</code></td><td>—</td><td>✓</td><td>idiomatic pattern for <code>def Result&lt;T,E&gt;</code></td></tr></tbody></table>
 <p><strong>Rule of thumb:</strong> use <code>throw</code>/<code>catch</code> for Boring-defined error logic; use <code>if let Ok</code>/<code>Err</code> or <code>try?</code> for functions that return <code>Result&lt;T, E&gt;</code> directly.</p>
 <h3 id="advanced--variadic-parameters">Advanced — Variadic parameters</h3>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">sum</span>(<span class="kt">int</span> values...):
+    <span class="kw">var</span> total = <span class="nb">0</span>
+    <span class="kw">for</span> v <span class="kw">in</span> values: total += v
+    total
+
+<span class="fn">sum</span>(<span class="nb">1</span>, <span class="nb">2</span>, <span class="nb">3</span>, <span class="nb">4</span>, <span class="nb">5</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">sum</span>(values: <span class="kw">Vec</span>&lt;isize&gt;) -&gt; isize {
     values.<span class="fn">iter</span>().<span class="fn">sum</span>()
 }
@@ -1670,6 +2131,17 @@ include = [&quot;../boring-bevylib/derives.toml&quot;]  # shared declarations, s
 <p>This section describes the generated Rust representation for Boring&#x27;s <code>throw</code>/<code>catch</code> system.</p>
 <h3 id="propagation--boringerror-and">Propagation — <code>BoringError</code> and <code>?</code></h3>
 <p>Every <code>throws</code> function returns <code>Result&lt;T, Box&lt;dyn std::error::Error&gt;&gt;</code>. String-literal throws are wrapped in <code>BoringError::Str</code> (zero allocation); interpolated-string throws use <code>BoringError::String</code>. The Boring compiler inserts <code>?</code> automatically on every call to a <code>throws</code> function from inside another <code>throws</code> function, so errors propagate up the call stack without explicit forwarding:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">parse_int</span>(<span class="kt">string</span> s) <span class="kw">throws</span>:
+    <span class="kw">guard</span> s.length &gt; <span class="nb">0</span> <span class="kw">else</span> <span class="kw">throw</span> <span class="s">"empty string"</span>
+    <span class="kw">guard</span> <span class="kw">let</span> n = s <span class="kw">as</span> <span class="kt">int</span> <span class="kw">else</span> <span class="kw">throw</span> <span class="s">"not a number: <span class="si">{s}</span>"</span>
+    n
+
+<span class="kt">int</span> <span class="fn">double_parse</span>(<span class="kt">string</span> s) <span class="kw">throws</span>:
+    <span class="fn">parse_int</span>(s) * <span class="nb">2</span>
+
+<span class="kt">string</span> <span class="fn">process</span>(<span class="kt">string</span> s) <span class="kw">throws</span>:
+    <span class="kw">let</span> n = <span class="fn">double_parse</span>(s)
+    <span class="s">"result: <span class="si">{n}</span>"</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">parse_int</span>(s: <span class="kw">Arc</span>&lt;str&gt;) -&gt; <span class="kw">Result</span>&lt;isize, <span class="kw">Box</span>&lt;<span class="kw">dyn</span> std::error::<span class="kt">Error</span>&gt;&gt; {
     <span class="kw">if</span> !(s.<span class="fn">len</span>() <span class="kw">as</span> isize &gt; <span class="nb">0</span>) {
         <span class="kw">return</span> <span class="kw">Err</span>(<span class="kw">Box</span>::<span class="fn">new</span>(<span class="kt">BoringError</span>::<span class="fn">Str</span>(<span class="s">&quot;empty string&quot;</span>)));
@@ -1690,6 +2162,13 @@ include = [&quot;../boring-bevylib/derives.toml&quot;]  # shared declarations, s
 }</code></pre></div>
 <h3 id="typed-errors--boringerrorother-and-typeid">Typed errors — <code>BoringError::Other</code> and <code>TypeId</code></h3>
 <p>When a function declares <code>throws CalcError</code>, typed errors are wrapped in <code>BoringError::Other</code> with a <code>TypeId</code> so <code>catch CalcError:</code> can dispatch correctly at the catch site. The return type remains <code>Result&lt;T, Box&lt;dyn Error&gt;&gt;</code> in both typed and untyped cases.</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">checked_divide</span>(<span class="kt">int</span> a, <span class="kt">int</span> b) <span class="kw">throws</span> CalcError:
+    <span class="kw">guard</span> b != <span class="nb">0</span> <span class="kw">else</span> <span class="kw">throw</span> CalcError.DivByZero
+    <span class="kw">guard</span> a / b &lt; <span class="nb">1000000</span> <span class="kw">else</span> <span class="kw">throw</span> CalcError.Overflow
+    a / b
+
+<span class="kw">let</span> r1 = <span class="kw">try</span> <span class="fn">checked_divide</span>(<span class="nb">10</span>, <span class="nb">2</span>) <span class="kw">else</span> <span class="nb">-1</span>
+<span class="kw">let</span> r2 = <span class="kw">try</span> <span class="fn">checked_divide</span>(<span class="nb">10</span>, <span class="nb">0</span>) <span class="kw">else</span> <span class="nb">-1</span></code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">checked_divide</span>(a: isize, b: isize) -&gt; <span class="kw">Result</span>&lt;isize, <span class="kw">Box</span>&lt;<span class="kw">dyn</span> std::error::<span class="kt">Error</span>&gt;&gt; {
     <span class="kw">if</span> !(b != <span class="nb">0</span>) {
         <span class="kw">return</span> <span class="kw">Err</span>(<span class="kw">Box</span>::<span class="fn">new</span>(<span class="kt">BoringError</span>::<span class="fn">Other</span>(
@@ -1741,7 +2220,13 @@ include = [&quot;../boring-bevylib/derives.toml&quot;]  # shared declarations, s
     <span class="kw">let</span> x: i8 = <span class="nb">5</span>;
     <span class="kw">return</span> <span class="kw">Err</span>(<span class="kw">Box</span>::<span class="fn">new</span>(<span class="kt">BoringError</span>::<span class="fn">scalar_i8</span>(x)));
 }</code></pre></div>
-<p><code>catch Int8:</code> / <code>catch Float32:</code> each compile to a guard on the <code>ScalarKind</code> tag, binding <code>error</code> as the real native type (<code>i8</code>, <code>f32</code>, …) reconstructed from the shared <code>u128</code> payload — not a stringified <code>Arc&lt;str&gt;</code> the way the untyped <code>Int</code>/<code>Float</code>/<code>Bool</code> fast paths do:</p>
+<p><code>catch int8:</code> / <code>catch float32:</code> each compile to a guard on the <code>ScalarKind</code> tag, binding <code>error</code> as the real native type (<code>i8</code>, <code>f32</code>, …) reconstructed from the shared <code>u128</code> payload — not a stringified <code>Arc&lt;str&gt;</code> the way the untyped <code>Int</code>/<code>Float</code>/<code>Bool</code> fast paths do:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">try</span>:
+    <span class="fn">risky</span>(<span class="kw">false</span>)
+<span class="kw">catch</span> <span class="kt">int8</span> error:
+    ...
+<span class="kw">catch</span> float32 error:
+    ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kt">BoringError</span>::<span class="fn">Scalar</span>(<span class="kt">ScalarKind</span>::<span class="kt">Int8</span>, __bits) =&gt; { <span class="kw">let</span> error: i8 = __bits <span class="kw">as</span> i128 <span class="kw">as</span> i8; /* body */ }
 <span class="kt">BoringError</span>::<span class="fn">Scalar</span>(<span class="kt">ScalarKind</span>::<span class="kt">Float32</span>, __bits) =&gt; { <span class="kw">let</span> error: f32 = f32::<span class="fn">from_bits</span>(__bits <span class="kw">as</span> u32); /* body */ }</code></pre></div>
 <p><code>Other</code> still exists, unchanged, for exactly what only it can do — genuine user-defined <code>throws ErrorType</code> enums/structs.</p>
@@ -1755,12 +2240,21 @@ include = [&quot;../boring-bevylib/derives.toml&quot;]  # shared declarations, s
 <hr>
 <h2 id="advanced--macros">Advanced — Macros</h2>
 <p>Boring supports calling Rust macros directly with <code>!</code>. All three call forms (<code>name!(args)</code>, <code>name![args]</code>, <code>name!{args}</code>) are passed through to the generated Rust verbatim:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="fm">println!</span>(<span class="s">"value = <span class="si">{}</span>"</span>, <span class="nb">42</span>)
+<span class="fm">assert!</span>(<span class="nb">2</span> + <span class="nb">2</span> == <span class="nb">4</span>)
+<span class="fm">assert_eq!</span>(<span class="fn">add</span>(<span class="nb">2</span>, <span class="nb">3</span>), <span class="nb">5</span>)
+<span class="kw">let</span> msg = <span class="fm">format!</span>(<span class="s">"<span class="si">{}</span> + <span class="si">{}</span> = <span class="si">{}</span>"</span>, <span class="nb">1</span>, <span class="nb">2</span>, <span class="fn">add</span>(<span class="nb">1</span>, <span class="nb">2</span>))</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="fm">println!</span>(<span class="s">&quot;value = {}&quot;</span>, <span class="nb">42</span>);
 <span class="fm">assert!</span>(<span class="nb">2</span> + <span class="nb">2</span> == <span class="nb">4</span>);
 <span class="fm">assert_eq!</span>(<span class="fn">add</span>(<span class="nb">2</span>, <span class="nb">3</span>), <span class="nb">5</span>);
 <span class="kw">let</span> msg = <span class="fm">format!</span>(<span class="s">&quot;{} + {} = {}&quot;</span>, <span class="nb">1</span>, <span class="nb">2</span>, <span class="fn">add</span>(<span class="nb">1</span>, <span class="nb">2</span>));</code></pre></div>
 <h2 id="advanced--qualifier-parameters-in-depth">Advanced — Qualifier parameters in depth</h2>
 <p>A qualifier-generic struct like <code>struct Board&lt;&#x27;elem&gt;</code> compiles to one plain, non-generic Rust struct per concrete instance actually used in the program — there is no Rust generic over &quot;plain or locked&quot;, so each call is resolved to a specific compiled copy at compile time:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">struct</span> Board&lt;<span class="lf">&#x27;elem</span>&gt;:
+    [<span class="kw">mut</span> Point<span class="lf">&#x27;elem</span>] cells
+
+Board&lt;elem<span class="lf">&#x27;actor</span>&gt;
+Board&lt;elem<span class="lf">&#x27;inline</span>&gt;</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">struct</span> <span class="kt">Board_actor</span> { cells: <span class="kw">Vec</span>&lt;<span class="kw">Arc</span>&lt;<span class="kt">Mutex</span>&lt;<span class="kt">Point</span>&gt;&gt;&gt; }
 <span class="kw">struct</span> <span class="kt">Board_inline</span> { cells: <span class="kw">Vec</span>&lt;<span class="kt">Point</span>&gt; }</code></pre></div>
 <p>plus their own <code>impl</code> blocks. Every instance is named by joining the declaration&#x27;s name with its qualifier chain (<code>Board_actor</code>, <code>Board_actor_observed</code>, <code>Entry_Counter_actor</code>, ...), so chains can never collide with a plain-qualifier instance. A <code>boring run</code> of a program that relies on the copy semantics of <code>&#x27;inline</code> (<code>let q = b.cells[0]; q.x = 9</code>) sees an alias, as it does for every <code>&#x27;inline</code> today — the interpreter never specializes anything, since there&#x27;s no Rust to generate.</p>
@@ -1769,6 +2263,7 @@ include = [&quot;../boring-bevylib/derives.toml&quot;]  # shared declarations, s
 <h2 id="advanced--explicit-type-arguments-in-depth">Advanced — Explicit type arguments in depth</h2>
 <p>An ambiguous call (two or more declarations sharing a bare generic method name) falls back to ordinary generic Rust at that call site: <code>obj.method::&lt;T&gt;(args)</code>.</p>
 <p>Optional chaining through a specialized generic method compiles to:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code>c?.convert&lt;<span class="kt">int</span>&gt;(<span class="nb">42</span>)</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code>c.<span class="fn">clone</span>().<span class="fn">map</span>(|<span class="kw">mut</span> __v| __v.<span class="fn">convert_int</span>(<span class="nb">42</span>))</code></pre></div>
 <p>— only the method name resolved by the turbofish gets swapped for its specialized clone; the short-circuit semantics of <code>?.</code> are unchanged.</p>
 <h2 id="advanced--lifetime-and-bound-arguments-at-use-sites">Advanced — Lifetime and bound arguments at use sites</h2>
@@ -1837,6 +2332,10 @@ target    = &quot;aarch64-apple-darwin&quot;</code></pre></div>
 <h3 id="--instrument--generated-internals"><code>--instrument</code> — generated internals</h3>
 <p><code>boring build --instrument</code> adds zero-dependency, RAII-based profiling to every function via generated Rust, with no extra <code>Cargo.toml</code> dependency.</p>
 <p>An inline <code>__boring_instrument</code> module is prepended to the Rust output. Every function body receives a <code>Span</code> guard:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kt">int</span> <span class="fn">add</span>(<span class="kt">int</span> a, <span class="kt">int</span> b): a + b
+
+<span class="kw">struct</span> Greeter:
+    <span class="kw">req</span> <span class="kt">string</span> <span class="fn">hello</span>(): ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">add</span>(a: isize, b: isize) -&gt; isize {
     <span class="kw">let</span> _boring_span = __boring_instrument::<span class="kt">Span</span>::<span class="fn">enter</span>(<span class="s">&quot;add&quot;</span>);
     <span class="co">// … body …</span>
@@ -1848,6 +2347,8 @@ target    = &quot;aarch64-apple-darwin&quot;</code></pre></div>
     }
 }</code></pre></div>
 <p><code>Span</code> fires on normal return, early return, and panic unwind alike, by virtue of being a Rust <code>Drop</code> guard. <code>main</code> additionally receives a <code>DumpGuard</code> that flushes results to disk even when a panic propagates to the top level:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="kw">def</span> <span class="fn">main</span>():
+    ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">fn</span> <span class="fn">main</span>() {
     <span class="kw">let</span> _boring_dump = __boring_instrument::<span class="kt">DumpGuard</span>;   <span class="co">// dropped last → writes files</span>
     <span class="kw">let</span> _boring_span = __boring_instrument::<span class="kt">Span</span>::<span class="fn">enter</span>(<span class="s">&quot;main&quot;</span>);
@@ -1870,6 +2371,12 @@ target    = &quot;aarch64-apple-darwin&quot;</code></pre></div>
 <p><code>@singleton</code> requires its return type&#x27;s qualifier to carry an interior-mutability/shared-ownership representation that is <code>Sync</code> under <code>--threading multi</code> (the default) — <code>&#x27;shared</code> (<code>Arc&lt;T&gt;</code>), <code>&#x27;actor</code> (<code>Arc&lt;Mutex&lt;T&gt;&gt;</code>), <code>&#x27;guard</code> (<code>Mutex&lt;T&gt;</code>/<code>RwLock&lt;T&gt;</code>), <code>&#x27;observed</code> (layered on one of those), or <code>&#x27;static</code> (<code>&amp;&#x27;static T</code>). Under <code>--threading single</code>, the single-threaded qualifier forms (<code>Rc&lt;T&gt;</code>, <code>Rc&lt;RefCell&lt;T&gt;&gt;</code>) are never <code>Sync</code>, so a <code>@singleton</code> whose return type resolves to one of those under <code>--threading single</code> is rejected at compile time — the underlying cell could never be shared across threads if the program were later built <code>multi</code>. <code>&#x27;owned</code> (<code>Box&lt;T&gt;</code>) is rejected unconditionally, since it has no shared-ownership representation to memoize behind at all.</p>
 <h3 id="illustrative-rust-equivalent">Illustrative Rust equivalent</h3>
 <p>Following the <code>RealNetworkClient</code>/<code>UserRepository</code> example in book.md §1–§3, assuming <code>networkClient()</code> is <code>@provide</code> + <code>@singleton</code>:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="at">@provide</span> <span class="at">@singleton</span>
+NetworkClient <span class="fn">networkClient</span>():
+    <span class="fn">RealNetworkClient</span>()
+
+<span class="kw">struct</span> UserRepository:
+    <span class="at">@inject</span> NetworkClient client</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">static</span> <span class="kt">NETWORK_CLIENT</span>: std::sync::<span class="kt">LazyLock</span>&lt;<span class="kw">Arc</span>&lt;<span class="kw">dyn</span> <span class="kt">NetworkClient</span>&gt;&gt; =
     std::sync::<span class="kt">LazyLock</span>::<span class="fn">new</span>(|| <span class="kw">Arc</span>::<span class="fn">new</span>(<span class="kt">RealNetworkClient</span>::<span class="fn">new</span>(/* logger resolved here */)) <span class="kw">as</span> <span class="kw">Arc</span>&lt;<span class="kw">dyn</span> <span class="kt">NetworkClient</span>&gt;);
 
@@ -1892,6 +2399,9 @@ target    = &quot;aarch64-apple-darwin&quot;</code></pre></div>
 <p>Boring methods and fields use <code>camelCase</code> by convention (<code>justPressed(...)</code>, <code>deltaSecs()</code>); the transpiler automatically maps these to Bevy&#x27;s own <code>snake_case</code> API (<code>just_pressed(...)</code>, <code>delta_secs()</code>). Both spellings are accepted as Boring source, and both lower to the same generated call.</p>
 <h3 id="game--generated-application-bootstrap"><code>@game</code> — generated application bootstrap</h3>
 <p><code>@game</code> on a <code>data</code>/<code>struct</code> synthesizes the application&#x27;s entry point:</p>
+<div class="code-block" data-lang="boring"><span class="lang-label">boring</span><pre><code><span class="at">@game</span>
+<span class="kw">struct</span> Pong:
+    ...</code></pre></div>
 <div class="code-block" data-lang="rust"><span class="lang-label">rust</span><pre><code><span class="kw">pub</span> <span class="kw">fn</span> <span class="fn">build_app</span>() -&gt; <span class="kt">App</span> {
     <span class="co">// plugins, resources, schedules, systems wired in here</span>
 }
