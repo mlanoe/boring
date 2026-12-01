@@ -1298,4 +1298,8 @@ interp_test!(param_returned_via_alias);
 interp_test!(borrowed_param_compare);
 interp_test!(mut_param_forwarded);
 interp_test!(optional_match_arm_return);
+interp_test!(guard_enum_payload_binding);
+interp_test!(guard_task_enum_payload_binding);
+interp_test!(match_ref_copy_payload_name_clash);
+interp_test!(string_pattern_borrowed_payload);
 interp_test!(optional_let_in_arm);

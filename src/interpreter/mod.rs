@@ -1559,9 +1559,7 @@ macro_rules! define_int_conv_builtin {
                             Ok(Value::$variant(f.to_f32() as $ty))
                         }
                     }
-                    Value::Str(s) => s.trim().parse::<$ty>()
-                        .map(Value::$variant)
-                        .map_err(|_| err(format!("cannot convert '{}' to {}", s, $name), line)),
+                    Value::Str(s) => Ok(Value::$variant(s.trim().parse::<$ty>().unwrap_or(0 as $ty))),
                     Value::Bool(b) => Ok(Value::$variant(if *b { 1 as $ty } else { 0 as $ty })),
                     other => Err(err(format!("cannot convert {} to {}", other.type_name(), $name), line)),
                 }
@@ -1605,9 +1603,7 @@ macro_rules! define_float_conv_builtin {
                     Value::Uint64(n) => Ok(Value::$variant(*n as $ty)),
                     Value::Uint128(n) => Ok(Value::$variant(*n as $ty)),
                     Value::Bool(b)  => Ok(Value::$variant(if *b { 1.0 } else { 0.0 })),
-                    Value::Str(s) => s.trim().parse::<$ty>()
-                        .map(Value::$variant)
-                        .map_err(|_| err(format!("cannot convert '{}' to {}", s, $name), line)),
+                    Value::Str(s) => Ok(Value::$variant(s.trim().parse::<$ty>().unwrap_or(0 as $ty))),
                     other => Err(err(format!("cannot convert {} to {}", other.type_name(), $name), line)),
                 }
             },
@@ -1803,9 +1799,7 @@ fn register_numeric_conversion_builtins(e: &mut Env) {
                 // native `double`) through `int(...)`. The exhaustive per-width match arms
                 // above only ever handled `Float64`.
                 Value::Float32(f) => Ok(Value::Int(*f as i64)),
-                Value::Str(s) => s.trim().parse::<i64>()
-                    .map(Value::Int)
-                    .map_err(|_| err(format!("cannot convert '{}' to Int", s), line)),
+                Value::Str(s) => Ok(Value::Int(s.trim().parse::<i64>().unwrap_or(0))),
                 Value::Bool(b) => Ok(Value::Int(if *b { 1 } else { 0 })),
                 other => Err(err(format!("cannot convert {} to Int", other.type_name()), line)),
             }
@@ -1862,9 +1856,7 @@ fn register_numeric_conversion_builtins(e: &mut Env) {
                     if *f < 0.0 { Err(err("cannot convert negative Float32 to Uint".to_string(), line)) }
                     else { Ok(Value::Uint(*f as u64)) }
                 }
-                Value::Str(s) => s.trim().parse::<u64>()
-                    .map(Value::Uint)
-                    .map_err(|_| err(format!("cannot convert '{}' to Uint", s), line)),
+                Value::Str(s) => Ok(Value::Uint(s.trim().parse::<u64>().unwrap_or(0))),
                 Value::Bool(b) => Ok(Value::Uint(if *b { 1 } else { 0 })),
                 other => Err(err(format!("cannot convert {} to Uint", other.type_name()), line)),
             }
@@ -1900,9 +1892,7 @@ fn register_numeric_conversion_builtins(e: &mut Env) {
                     if !(0.0..=255.0).contains(f) { Err(err("cannot convert Float32 to Uint8 (out of 0..=255 range)".to_string(), line)) }
                     else { Ok(Value::Uint8(*f as u8)) }
                 }
-                Value::Str(s) => s.trim().parse::<u8>()
-                    .map(Value::Uint8)
-                    .map_err(|_| err(format!("cannot convert '{}' to Uint8", s), line)),
+                Value::Str(s) => Ok(Value::Uint8(s.trim().parse::<u8>().unwrap_or(0))),
                 Value::Bool(b) => Ok(Value::Uint8(if *b { 1 } else { 0 })),
                 other => Err(err(format!("cannot convert {} to Uint8", other.type_name()), line)),
             }
@@ -1941,9 +1931,7 @@ fn register_numeric_conversion_builtins(e: &mut Env) {
                 Value::Uint64(n) => Ok(Value::Float64(*n as f64)),
                 Value::Uint128(n) => Ok(Value::Float64(*n as f64)),
                 Value::Bool(b)  => Ok(Value::Float64(if *b { 1.0 } else { 0.0 })),
-                Value::Str(s) => s.trim().parse::<f64>()
-                    .map(Value::Float64)
-                    .map_err(|_| err(format!("cannot convert '{}' to Float", s), line)),
+                Value::Str(s) => Ok(Value::Float64(s.trim().parse::<f64>().unwrap_or(0.0))),
                 other => Err(err(format!("cannot convert {} to Float", other.type_name()), line)),
             }
         },
@@ -1974,9 +1962,9 @@ fn register_numeric_conversion_builtins(e: &mut Env) {
                 Value::Uint64(n) => *n as f32,
                 Value::Uint128(n) => *n as f32,
                 Value::Bool(n) => if *n { 1.0 } else { 0.0 },
-                Value::Str(s) => s.trim().parse::<f32>().map_err(|_| {
-                    err(format!("cannot convert '{}' to float16", s), line)
-                })?,
+                Value::Str(s) => return Ok(Value::Float16(
+                    s.trim().parse::<f32>().map(half::f16::from_f32).unwrap_or(half::f16::ZERO)
+                )),
                 other => return Err(err(
                     format!("cannot convert {} to float16", other.type_name()),
                     line,

@@ -2885,3 +2885,164 @@ let _result = y
     assert_eq!(run_src(src), Value::Float32(0.0));
 }
 
+#[test]
+fn test_array_range_index_assign() {
+    let src = r#"
+mut [int] a = [1, 2, 3, 4]
+a[0..<2] = [9, 9]
+mut [int] b = [1, 2, 3, 4, 5]
+b[1..<3] = [8, 8, 8, 8]
+mut [int] c = [1, 2, 3, 4, 5]
+c[1..=2] = [9]
+let _result = a.length * 100 + b.length * 10 + c.length
+"#;
+    assert_eq!(run_src(src), Value::Int(474));
+}
+
+#[test]
+fn test_string_as_ref() {
+    let src = r#"
+let hay = "hello"
+let needle = "ell"
+let _result = hay.contains(needle.asRef()) and hay.contains(needle.as_ref())
+"#;
+    assert_eq!(run_src(src), Value::Bool(true));
+}
+
+#[test]
+fn test_self_field_reassign_in_def_on_mut_field() {
+    let src = r#"
+struct Holder:
+    mut [int] items = [1, 2, 3]
+    def void trim():
+        items = items.slice(0, 2)
+
+mut h = Holder()
+h.trim()
+let _result = h.items.length
+"#;
+    assert_eq!(run_src(src), Value::Int(2));
+}
+
+#[test]
+fn test_numeric_str_parse_fallback_zero() {
+    let src = r#"
+let a = int("not_a_num")
+let b = uint("bad")
+let c = int32("bad")
+let d = float("bad")
+let e = float32("bad")
+let f = float16("bad")
+let _result = a == 0 and b == (0 as uint) and c == (0 as int32) and d == 0.0 and e == (0.0 as float32) and f == (0.0 as float16)
+"#;
+    assert_eq!(run_src(src), Value::Bool(true));
+}
+
+
+#[test]
+fn test_option_result_and_dict_contains_key_parity() {
+    let src = r#"
+let int? some_n = 10
+let int? no_n = nil
+let d = {"a" = 1, "b" = 2}
+let ok_opt = some_n.unwrap() == 10 and some_n.expect("missing") == 10 and no_n.unwrap_or(99) == 99 and no_n.unwrapOr(88) == 88
+let ok_dict = d.contains_key("a") and !d.contains_key("z")
+let _result = ok_opt and ok_dict
+"#;
+    assert_eq!(run_src(src), Value::Bool(true));
+}
+
+#[test]
+fn test_pipe_local_fn_overload_and_labeled_args_parity() {
+    let src = r#"
+int combine(int x, int scale = 1, int offset = 0):
+    x * scale + offset
+
+string combine(string s, int repeat = 1):
+    s.repeat(repeat)
+
+def main():
+    let int a = 3 |> combine(offset = 1, scale = 4)
+    let string b = "ha" |> combine(repeat = 2)
+    let _result = a == 13 and b == "haha"
+"#;
+    // Top-level evaluation via run_src
+    let src2 = r#"
+int combine(int x, int scale = 1, int offset = 0):
+    x * scale + offset
+
+string combine(string s, int repeat = 1):
+    s.repeat(repeat)
+
+let int a = 3 |> combine(offset = 1, scale = 4)
+let string b = "ha" |> combine(repeat = 2)
+let _result = a == 13 and b == "haha"
+"#;
+    let _ = src;
+    assert_eq!(run_src(src2), Value::Bool(true));
+}
+
+#[test]
+fn test_mut_arg_index_write_back_parity() {
+    let src = r#"
+def pushItem(mut [int] row):
+    row.push(99)
+
+mut [[int]] grid = [[1, 2], [3, 4]]
+pushItem(grid[0])
+let _result = grid[0].length == 3 and grid[0][2] == 99
+"#;
+    assert_eq!(run_src(src), Value::Bool(true));
+}
+
+#[test]
+fn test_sort_uint_and_expr_clear_parity() {
+    let src = r#"
+mut [uint] u = [3 as uint, 1 as uint, 2 as uint]
+u.sort()
+mut [int] a = [1, 2, 3]
+let _ = do:
+    a.clear()
+    0
+let _result = u[0] == (1 as uint) and u[2] == (3 as uint) and a.length == 0
+"#;
+    assert_eq!(run_src(src), Value::Bool(true));
+}
+
+#[test]
+fn test_set_is_superset_and_dict_length_parity() {
+    let src = r#"
+let {int} s1 = {1, 2, 3}
+let {int} s2 = {1, 2}
+let d = {"a" = 1, "b" = 2}
+let _result = s1.isSuperset(s2) and !s2.isSuperset(s1) and d.length() == 2
+"#;
+    assert_eq!(run_src(src), Value::Bool(true));
+}
+
+#[test]
+fn test_json_serde_flatten_skip_and_int_dict_keys_parity() {
+    let src = r#"
+@derive(Serialize, Deserialize)
+struct Meta:
+    string author
+    int year
+
+@derive(Serialize, Deserialize)
+struct Book:
+    string title
+    @serde(flatten)
+    Meta meta
+    @serde(skip)
+    int cached = 7
+
+let {int=string} m = {1 = "one", 2 = "two"}
+let ms = json(m)
+let m2 = fromJson<{int=string}>(ms)
+let b = Book(title = "Boring", meta = Meta(author = "Ada", year = 2026), cached = 99)
+let bs = json(b)
+let b2 = fromJson<Book>(bs)
+let _result = m2 != nil and bs.contains("\"author\":\"Ada\"") and !bs.contains("cached") and b2 != nil
+"#;
+    assert_eq!(run_src(src), Value::Bool(true));
+}

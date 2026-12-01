@@ -22,3 +22,14 @@ fn explicit_as_ref_is_not_doubled() {
     assert!(!rust.contains("as_ref().as_ref()"), "{rust}");
     assert_eq!(rust.matches("hay.contains(needle.as_ref())").count(), 2, "{rust}");
 }
+
+#[test]
+fn interpreter_runs_explicit_as_ref() {
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["run", "tests/cases/string_pattern_explicit_as_ref.br"])
+        .output()
+        .expect("failed to invoke boring");
+    assert!(out.status.success(), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    assert_eq!(stdout, "true\ntrue\n");
+}

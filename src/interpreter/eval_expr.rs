@@ -1134,7 +1134,7 @@ impl Interpreter {
             ExprKind::Var(caller_name) => {
                 env.borrow_mut().force_set(caller_name, new_val);
             }
-            ExprKind::Field(..) => {
+            ExprKind::Field(..) | ExprKind::Index(..) => {
                 let _ = self.assign_content(arg, new_val, Rc::clone(env), line);
             }
             _ => {}
@@ -2858,20 +2858,18 @@ impl Interpreter {
             }
 
             ExprKind::Pipe(lhs, method, args) => {
-                let obj = self.eval_expr(lhs, Rc::clone(&env))?;
-                let mut extra_args = Vec::new();
-                for a in args {
-                    extra_args.push(self.eval_expr(&a.value, Rc::clone(&env))?);
-                }
-                // Try as a free function first, then fall back to method call on the object
-                let func = self.global.borrow().get(method);
-                if let Some(callee) = func {
-                    let mut all_args = vec![obj];
-                    all_args.extend(extra_args);
-                    self.call_value(callee, all_args, line, false)
+                let is_fn = matches!(
+                    env.borrow().get(method),
+                    Some(Value::Fn { .. } | Value::OverloadedFn { .. } | Value::Closure { .. } | Value::NativeFn { .. })
+                );
+                if is_fn {
+                    let mut all_args = Vec::with_capacity(args.len() + 1);
+                    all_args.push(Arg { label: None, value: (**lhs).clone(), spread: false, default_rest: false });
+                    all_args.extend_from_slice(args);
+                    let callee_expr = Expr { kind: ExprKind::Var(method.clone()), line, col: 0, len: 0 };
+                    self.eval_expr_call(&callee_expr, &all_args, env, line)
                 } else {
-                    let mut out_self = None;
-                    self.call_method(obj, method, extra_args, line, &mut out_self)
+                    self.eval_expr_method_call(lhs, method, args, env, line)
                 }
             }
 
@@ -3990,20 +3988,52 @@ impl Interpreter {
                 let mut best: Option<(usize, &(FnDecl, EnvRef))> = None;
                 for variant in variants.iter() {
                     let decl = &variant.0;
-                    if decl.params.len() != args.len() { continue; }
+                    let has_variadic = decl.params.last().is_some_and(|p| p.variadic);
+                    let min_args = decl.params.iter().filter(|p| !p.variadic && p.default.is_none()).count();
+                    let max_args = decl.params.len();
+                    if args.len() < min_args || (!has_variadic && args.len() > max_args) {
+                        continue;
+                    }
                     let mut exact = 0usize;
-                    let ok = decl.params.iter().zip(args.iter()).all(|(param, arg)| {
-                        match &param.ty {
-                            None => true,
-                            Some(ty) => {
-                                let resolved = self.resolve_type(ty);
-                                if let (Value::Object(o), Type::Named(n)) = (arg, strip_qualified(&resolved)) {
-                                    if o.borrow().type_name == *n { exact += 1; }
+                    let mut ok = true;
+                    let mut pos_idx = 0usize;
+                    for arg in args.iter() {
+                        let (val, param) = match arg {
+                            Value::Labeled { label, value } => {
+                                match decl.params.iter().find(|p| p.name == *label) {
+                                    Some(p) => (value.as_ref(), p),
+                                    None => { ok = false; break; }
                                 }
-                                self.value_matches_type_simple(arg, &resolved)
+                            }
+                            other => {
+                                while pos_idx < decl.params.len()
+                                    && !decl.params[pos_idx].variadic
+                                    && args.iter().any(|a| matches!(a, Value::Labeled { label, .. } if *label == decl.params[pos_idx].name))
+                                {
+                                    pos_idx += 1;
+                                }
+                                if pos_idx >= decl.params.len() {
+                                    ok = false;
+                                    break;
+                                }
+                                let p = &decl.params[pos_idx];
+                                if !p.variadic {
+                                    pos_idx += 1;
+                                }
+                                (other, p)
+                            }
+                        };
+                        if let Some(ty) = &param.ty {
+                            let resolved = self.resolve_type(ty);
+                            if let (Value::Object(o), Type::Named(n)) = (val, strip_qualified(&resolved)) {
+                                if o.borrow().type_name == *n { exact += 1; }
+                            }
+                            if !self.value_matches_type_simple(val, &resolved) {
+                                ok = false;
+                                break;
                             }
                         }
-                    });
+                    }
                     if ok && best.is_none_or(|(b, _)| exact > b) { best = Some((exact, variant)); }
                 }
                 let chosen = best.map(|(_, v)| v);

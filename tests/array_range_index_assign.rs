@@ -131,3 +131,15 @@ fn range_index_assignment_into_array_uses_splice_not_a_panic() {
 
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn interpreter_runs_array_range_index_assign() {
+    let out = Command::new(env!("CARGO_BIN_EXE_boring"))
+        .args(["run", "tests/cases/array_range_index_assign.br"])
+        .output()
+        .expect("failed to invoke boring");
+    assert!(out.status.success(), "stderr:\n{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    let expected = "9\n9\n3\n4\n1\n8\n8\n8\n8\n4\n5\n1\n9\n4\n5\n";
+    assert_eq!(stdout, expected);
+}

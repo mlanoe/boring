@@ -38,6 +38,32 @@ impl Interpreter {
         if matches!(method, "isNone" | "is_none") && args.is_empty() {
             return Ok(Value::Bool(matches!(obj, Value::Nil)));
         }
+        if !matches!(&obj, Value::Object(_) | Value::EnumVariant { .. }) {
+            match method {
+                "unwrap" if args.is_empty() => {
+                    return if matches!(obj, Value::Nil) {
+                        Err(err("called `Option::unwrap()` on a `None` value", line))
+                    } else {
+                        Ok(obj)
+                    };
+                }
+                "expect" if args.len() == 1 => {
+                    return if matches!(obj, Value::Nil) {
+                        Err(err(format!("{}", args[0]), line))
+                    } else {
+                        Ok(obj)
+                    };
+                }
+                "unwrap_or" | "unwrapOr" if args.len() == 1 => {
+                    return if matches!(obj, Value::Nil) {
+                        Ok(args.into_iter().next().unwrap())
+                    } else {
+                        Ok(obj)
+                    };
+                }
+                _ => {}
+            }
+        }
         if matches!(method, "to_string" | "toString") && args.is_empty() && matches!(obj, Value::Str(_)) {
             return Ok(obj);
         }
@@ -383,14 +409,14 @@ impl Interpreter {
                     "zip", "enumerate", "slice", "insert", "remove", "append", "extend", "count", "min", "max", "sum",
                     "isEmpty", "reversed", "sorted", "sortedBy", "take", "drop", "joined",
                     "firstIndex", "nextIndex", "removeAt", "getAt", "move", "removeIndices",
-                    "dedup", "swap", "truncate", "fill", "retain", "fold", "shuffle",
+                    "dedup", "swap", "truncate", "fill", "retain", "fold", "shuffle", "clear",
                 ];
                 if KNOWN_ARRAY_METHODS.contains(&method) {
                     let result = match self.call_array_method(obj, method, args, line)? {
                         Some(result) => result,
                         None => return Err(err(format!("no method '{}' on Array", method), line)),
                     };
-                    const MUTATING: &[&str] = &["push", "append", "extend", "insert", "sort", "sortBy", "reverse", "removeAt", "move", "removeIndices", "dedup", "swap", "truncate", "fill", "retain", "shuffle"];
+                    const MUTATING: &[&str] = &["push", "append", "extend", "insert", "sort", "sortBy", "reverse", "removeAt", "move", "removeIndices", "dedup", "swap", "truncate", "fill", "retain", "shuffle", "clear"];
                     if MUTATING.contains(&method) {
                         if let Value::Array(_) = &result {
                             *out_self = Some(result.clone());
@@ -400,7 +426,7 @@ impl Interpreter {
                 }
                 if let Some(result) = self.call_array_method(obj.clone(), method, args.clone(), line)? {
                     // For mutating array methods, set out_self so the caller can write back.
-                    const MUTATING: &[&str] = &["push", "append", "extend", "insert", "sort", "sortBy", "reverse", "removeAt", "move", "removeIndices", "dedup", "swap", "truncate", "fill", "retain", "shuffle"];
+                    const MUTATING: &[&str] = &["push", "append", "extend", "insert", "sort", "sortBy", "reverse", "removeAt", "move", "removeIndices", "dedup", "swap", "truncate", "fill", "retain", "shuffle", "clear"];
                     if MUTATING.contains(&method) {
                         if let Value::Array(_) = &result {
                             *out_self = Some(result.clone());
@@ -411,7 +437,7 @@ impl Interpreter {
             }
             Value::Dict(_) => {
                 if let Some(result) = self.call_dict_method(&obj, method, &args, line)? {
-                    const MUTATING: &[&str] = &["set", "put", "insert", "remove", "removeAt"];
+                    const MUTATING: &[&str] = &["set", "put", "insert", "remove", "removeAt", "clear"];
                     if MUTATING.contains(&method) {
                         if let Value::Dict(_) = &result {
                             *out_self = Some(result.clone());
@@ -422,7 +448,7 @@ impl Interpreter {
             }
             Value::Set(_) => {
                 if let Some(result) = self.call_set_method(obj.clone(), method, args.clone(), line)? {
-                    const MUTATING: &[&str] = &["add", "insert", "remove", "removeAt"];
+                    const MUTATING: &[&str] = &["add", "insert", "remove", "removeAt", "clear"];
                     if MUTATING.contains(&method) {
                         if let Value::Set(_) = &result {
                             *out_self = Some(result.clone());
@@ -994,8 +1020,11 @@ impl Interpreter {
                             return Ok(result);
                         }
                         // Optionals are transparent here (`T?` is the value or nil): a Rust-style
-                        // `Option::unwrap_or` on a present struct value yields the value itself.
-                        if (method == "unwrap_or" || method == "unwrapOr") && args.len() == 1 {
+                        // `Option::unwrap_or`/`unwrap`/`expect` on a present struct value yields the value itself.
+                        if (method == "unwrap_or" || method == "unwrapOr" || method == "expect") && args.len() == 1 {
+                            return Ok(obj_clone.clone());
+                        }
+                        if method == "unwrap" && args.is_empty() {
                             return Ok(obj_clone.clone());
                         }
                         if method.is_empty() {
@@ -1028,7 +1057,7 @@ impl Interpreter {
                     Err(err(format!("enum '{}' has no variant '{}'", name, method), line))
                 }
             }
-            Value::EnumVariant { ref type_name, .. } => {
+            Value::EnumVariant { ref type_name, ref variant, ref fields } => {
                 let ns = self.global.borrow().get(type_name);
                 if let Some(Value::EnumNamespace { methods, captured, .. }) = ns {
                     let fn_decl = Self::find_best_method(&methods, method, &args).cloned();
@@ -1042,6 +1071,37 @@ impl Interpreter {
                         *out_self = fn_env.borrow().get("self");
                         return Ok(result);
                     }
+                }
+                if type_name == "Result" {
+                    let payload = fields.first().cloned().unwrap_or(Value::Nil);
+                    match method {
+                        "isOk" | "is_ok" if args.is_empty() => return Ok(Value::Bool(variant == "Ok")),
+                        "isErr" | "is_err" if args.is_empty() => return Ok(Value::Bool(variant == "Err")),
+                        "ok" if args.is_empty() => return Ok(if variant == "Ok" { payload } else { Value::Nil }),
+                        "err" if args.is_empty() => return Ok(if variant == "Err" { payload } else { Value::Nil }),
+                        "unwrap" if args.is_empty() => {
+                            return if variant == "Ok" {
+                                Ok(payload)
+                            } else {
+                                Err(err(format!("called `Result::unwrap()` on an `Err` value: {}", payload), line))
+                            };
+                        }
+                        "expect" if args.len() == 1 => {
+                            return if variant == "Ok" {
+                                Ok(payload)
+                            } else {
+                                Err(err(format!("{}: {}", args[0], payload), line))
+                            };
+                        }
+                        "unwrap_or" | "unwrapOr" if args.len() == 1 => {
+                            return Ok(if variant == "Ok" { payload } else { args.into_iter().next().unwrap() });
+                        }
+                        _ => {}
+                    }
+                } else if (method == "unwrap" && args.is_empty())
+                    || ((method == "unwrap_or" || method == "unwrapOr" || method == "expect") && args.len() == 1)
+                {
+                    return Ok(obj);
                 }
                 Err(err(format!("method '{}' not found on enum variant", method), line))
             }
@@ -1794,8 +1854,9 @@ impl Interpreter {
             "trimStart" => Ok(Some(Value::Str(s.trim_start().to_string()))),
             "trimEnd"   => Ok(Some(Value::Str(s.trim_end().to_string()))),
             "as_bytes" | "asBytes" | "into_bytes" | "intoBytes" => Ok(Some(Value::ByteArray(Rc::new(s.as_bytes().to_vec())))),
-            "upper" | "toUpper" | "toUpperCase" | "uppercased" => Ok(Some(Value::Str(s.to_uppercase()))),
-            "lower" | "toLower" | "toLowerCase" | "lowercased" => Ok(Some(Value::Str(s.to_lowercase()))),
+            "asRef" | "as_ref" => Ok(Some(Value::Str(s.to_string()))),
+            "upper" | "toUpper" | "toUpperCase" | "uppercased" | "to_upper" => Ok(Some(Value::Str(s.to_uppercase()))),
+            "lower" | "toLower" | "toLowerCase" | "lowercased" | "to_lower" => Ok(Some(Value::Str(s.to_lowercase()))),
             "replace" | "replaceAll" => {
                 let from = self.expect_str(args.first().cloned().unwrap_or(Value::Nil), line)?;
                 let to = self.expect_str(args.get(1).cloned().unwrap_or(Value::Nil), line)?;
@@ -1925,7 +1986,7 @@ impl Interpreter {
                         (Value::Float64(x), Value::Float64(y)) => x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
                         (Value::Float32(x), Value::Float32(y)) => x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal),
                         (Value::Str(x), Value::Str(y)) => x.cmp(y),
-                        _ => std::cmp::Ordering::Equal,
+                        _ => eval_expr::numeric_order(a, b).unwrap_or(std::cmp::Ordering::Equal),
                     }
                 });
                 Ok(Some(Value::Array(new_arr.into())))
@@ -2655,8 +2716,8 @@ impl Interpreter {
         match method {
             "keys" => Ok(Some(Value::Array(pairs.into_iter().map(|(k, _)| k).collect::<Vec<_>>().into()))),
             "values" => Ok(Some(Value::Array(pairs.into_iter().map(|(_, v)| v).collect::<Vec<_>>().into()))),
-            "len" => Ok(Some(Value::Int(pairs.len() as i64))),
-            "contains" | "containsKey" | "has" => {
+            "len" | "length" => Ok(Some(Value::Int(pairs.len() as i64))),
+            "contains" | "containsKey" | "contains_key" | "has" => {
                 let key = args.first().cloned().unwrap_or(Value::Nil);
                 Ok(Some(Value::Bool(pairs.iter().any(|(k, _)| Value::key_eq(k, &key)))))
             }
@@ -2803,6 +2864,14 @@ impl Interpreter {
                     None => vec![],
                 };
                 Ok(Some(Value::Bool(set.iter().all(|v| other.iter().any(|o| Value::key_eq(o, v))))))
+            }
+            "isSuperset" => {
+                let other = match args.into_iter().next() {
+                    Some(Value::Set(s)) => s,
+                    Some(other) => Value::as_value_vec(&other).unwrap_or_default(),
+                    None => vec![],
+                };
+                Ok(Some(Value::Bool(other.iter().all(|o| set.iter().any(|v| Value::key_eq(v, o))))))
             }
             // ── Index API ──────────────────────────────────────────────────────────
             // Set indices are READ-ONLY — writing through them is forbidden because
@@ -3775,9 +3844,13 @@ impl Interpreter {
                             let struct_val = self.global.borrow().get(&type_name);
                             if let Some(Value::Struct { decl, .. }) = struct_val {
                                 if let Some(fd) = decl.fields.iter().find(|f| f.name == *field) {
-                                    if !(fd.mutable || self.in_init_body || (decl.is_component && self.ecs.active) || content_wb && (fd.ty.grants_mut() || matches!(
-                                        fd.ty.without_mut(),
-                                        crate::ast::Type::Qualified(_, crate::ast::OwnerQual::Actor | crate::ast::OwnerQual::ActorTask | crate::ast::OwnerQual::Guard | crate::ast::OwnerQual::GuardTask))))
+                                    if !(fd.mutable
+                                        || self.in_init_body
+                                        || (self.current_method_mutating && Self::expr_rooted_at_self(obj_expr))
+                                        || (decl.is_component && self.ecs.active)
+                                        || content_wb && (fd.ty.grants_mut() || matches!(
+                                            fd.ty.without_mut(),
+                                            crate::ast::Type::Qualified(_, crate::ast::OwnerQual::Actor | crate::ast::OwnerQual::ActorTask | crate::ast::OwnerQual::Guard | crate::ast::OwnerQual::GuardTask))))
                                     {
                                         return Err(err(format!("cannot assign to immutable field '{}'", field), line));
                                     }
@@ -3870,6 +3943,17 @@ impl Interpreter {
                 }
             }
             ExprKind::Index(obj_expr, idx_expr) => {
+                if let ExprKind::SliceRange { start, end, inclusive } = &idx_expr.kind {
+                    return self.assign_slice_range(
+                        obj_expr,
+                        start.as_deref(),
+                        end.as_deref(),
+                        *inclusive,
+                        val,
+                        env,
+                        line,
+                    );
+                }
                 // Fast path — see `try_fast_array_index_assign`'s doc comment. Kept in
                 // its own #[inline(never)] function so this stays out of `assign`'s
                 // (recursive) stack frame — see `try_fast_mutating_array_call` for why
@@ -4113,6 +4197,122 @@ impl Interpreter {
                 }
             }
             _ => Err(err("invalid assignment target", line)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn assign_slice_range(
+        &mut self,
+        obj_expr: &Expr,
+        start: Option<&Expr>,
+        end: Option<&Expr>,
+        inclusive: bool,
+        val: Value,
+        env: EnvRef,
+        line: usize,
+    ) -> Result<(), Signal> {
+        let obj = self.eval_expr(obj_expr, Rc::clone(&env))?;
+        let eval_bound = |this: &mut Self, expr: &Expr| -> Result<i64, Signal> {
+            let v = this.eval_expr(expr, Rc::clone(&env))?;
+            this.expect_int(v, line)
+        };
+        let resolve_bounds = |this: &mut Self, len: usize| -> Result<(usize, usize), Signal> {
+            let len_i = len as i64;
+            let resolve = |v: i64| -> usize {
+                let i = if v < 0 { (len_i + v).max(0) } else { v.min(len_i) };
+                i as usize
+            };
+            let lo = match start {
+                Some(e) => resolve(eval_bound(this, e)?),
+                None => 0,
+            };
+            let hi = match end {
+                Some(e) => {
+                    let r = resolve(eval_bound(this, e)?);
+                    if inclusive { (r + 1).min(len) } else { r }
+                }
+                None => len,
+            };
+            Ok((lo.min(len), hi.min(len).max(lo.min(len))))
+        };
+        let to_values = |v: Value| -> Result<Vec<Value>, Signal> {
+            match v {
+                Value::Array(a) => Ok(a.to_vec()),
+                Value::IntArray(a) => Ok(a.iter().map(|&n| Value::Int(n)).collect()),
+                Value::FloatArray(a) => Ok(a.iter().map(|&f| Value::Float64(f)).collect()),
+                Value::ByteArray(a) => Ok(a.iter().map(|&b| Value::Uint8(b)).collect()),
+                other => Err(err(format!("cannot splice {} into array range", other.type_name()), line)),
+            }
+        };
+        match obj {
+            Value::Array(arr_rc) => {
+                let (lo, hi) = resolve_bounds(self, arr_rc.len())?;
+                let rep = to_values(val)?;
+                let mut arr = Value::rc_vec_into_owned(arr_rc);
+                arr.splice(lo..hi, rep);
+                self.assign_content(obj_expr, Value::Array(arr.into()), env, line)
+            }
+            Value::IntArray(arr_rc) => {
+                let (lo, hi) = resolve_bounds(self, arr_rc.len())?;
+                let rep_vals = to_values(val)?;
+                if rep_vals.iter().all(|v| matches!(v, Value::Int(_))) {
+                    let rep: Vec<i64> = rep_vals.into_iter().map(|v| match v {
+                        Value::Int(n) => n,
+                        _ => unreachable!(),
+                    }).collect();
+                    let mut arr = Value::rc_ints_into_owned(arr_rc);
+                    arr.splice(lo..hi, rep);
+                    self.assign_content(obj_expr, Value::IntArray(arr.into()), env, line)
+                } else {
+                    let mut arr = match Value::inflate_int_array(&arr_rc) {
+                        Value::Array(a) => Value::rc_vec_into_owned(a),
+                        _ => unreachable!(),
+                    };
+                    arr.splice(lo..hi, rep_vals);
+                    self.assign_content(obj_expr, Value::Array(arr.into()), env, line)
+                }
+            }
+            Value::FloatArray(arr_rc) => {
+                let (lo, hi) = resolve_bounds(self, arr_rc.len())?;
+                let rep_vals = to_values(val)?;
+                if rep_vals.iter().all(|v| matches!(v, Value::Float64(_))) {
+                    let rep: Vec<f64> = rep_vals.into_iter().map(|v| match v {
+                        Value::Float64(f) => f,
+                        _ => unreachable!(),
+                    }).collect();
+                    let mut arr = Value::rc_floats_into_owned(arr_rc);
+                    arr.splice(lo..hi, rep);
+                    self.assign_content(obj_expr, Value::FloatArray(arr.into()), env, line)
+                } else {
+                    let mut arr = match Value::inflate_float_array(&arr_rc) {
+                        Value::Array(a) => Value::rc_vec_into_owned(a),
+                        _ => unreachable!(),
+                    };
+                    arr.splice(lo..hi, rep_vals);
+                    self.assign_content(obj_expr, Value::Array(arr.into()), env, line)
+                }
+            }
+            Value::ByteArray(arr_rc) => {
+                let (lo, hi) = resolve_bounds(self, arr_rc.len())?;
+                let rep_vals = to_values(val)?;
+                if rep_vals.iter().all(|v| matches!(v, Value::Uint8(_))) {
+                    let rep: Vec<u8> = rep_vals.into_iter().map(|v| match v {
+                        Value::Uint8(b) => b,
+                        _ => unreachable!(),
+                    }).collect();
+                    let mut arr = Value::rc_bytes_into_owned(arr_rc);
+                    arr.splice(lo..hi, rep);
+                    self.assign_content(obj_expr, Value::ByteArray(arr.into()), env, line)
+                } else {
+                    let mut arr = match Value::inflate_byte_array(&arr_rc) {
+                        Value::Array(a) => Value::rc_vec_into_owned(a),
+                        _ => unreachable!(),
+                    };
+                    arr.splice(lo..hi, rep_vals);
+                    self.assign_content(obj_expr, Value::Array(arr.into()), env, line)
+                }
+            }
+            other => Err(err(format!("cannot slice-assign on {}", other.type_name()), line)),
         }
     }
 

@@ -23,14 +23,13 @@
 //! docs/interpreter-untagged-enum-fromjson-mismatch.md for the divergence that prompted this
 //! (before it, `fromJson<T>` was a no-op that returned its *input string* for every `T`).
 //!
-//! Supported today: scalars, `string`, `[T]`, `{T}`, `{string=V}`, tuples, `T?`, structs
-//! (with `@serde(rename = "...")` / `@serde(rename_all = "...")`), and enums in both
-//! `@serde(untagged)` and serde's default externally-tagged shape.
+//! Supported today: scalars, `string`, `[T]`, `{T}`, `{K=V}` (string, integer, and bool
+//! keys), tuples, `T?`, structs (with `@serde(rename = "...")`, `@serde(rename_all = "...")`,
+//! `@serde(flatten)`, `@serde(skip*)`), and enums in `@serde(untagged)`, `@serde(tag = "...")`,
+//! `@serde(tag = "...", content = "...")`, and serde's default externally-tagged shape.
 //!
 //! Not supported (materialization refuses, so `fromJson` yields the absent optional rather
-//! than a silently-wrong value): serde's internally-/adjacently-tagged enum representations
-//! (`@serde(tag = "...")`, with or without `content`), `@serde(flatten)`, and non-string
-//! dict keys.
+//! than a silently-wrong value): arbitrary non-scalar dict keys.
 //!
 //! The other direction, `json(v)` (the serializer `eval_expr.rs`'s `json` builtin calls
 //! into via [`Interpreter::eval_json`]), walks the interpreter's own `Value` into a
@@ -270,14 +269,15 @@ impl Interpreter {
                 Some(Value::Tuple(out))
             }
 
-            // JSON object keys are always strings, so only a string-keyed dict can
-            // round-trip — same restriction real `serde_json` has for map keys.
+            // JSON object keys are always strings; scalar keys (string, int*, uint*, bool)
+            // parse from those string keys, matching `serde_json`.
             Type::Dict(k, v) => {
-                if !matches!(self.resolve_json_type(k), Type::Str) { return None; }
+                let key_ty = self.resolve_json_type(k);
                 let obj = json.as_object()?;
                 let mut pairs = Vec::with_capacity(obj.len());
                 for (key, val) in obj {
-                    pairs.push((Value::Str(key.clone()), self.json_to_value(val, v, env, line)?));
+                    let k_val = Self::json_key_to_value(key, &key_ty)?;
+                    pairs.push((k_val, self.json_to_value(val, v, env, line)?));
                 }
                 Some(Value::Dict(pairs))
             }
@@ -314,7 +314,38 @@ impl Interpreter {
     ) -> Option<Value> {
         let obj = json.as_object()?;
         let mut fields: Vec<(String, Value)> = Vec::with_capacity(decl.fields.len());
+        let consumed_keys: std::collections::HashSet<String> = decl.fields.iter()
+            .filter(|f| !has_serde_flag(&f.attrs, "flatten")
+                && !has_serde_flag(&f.attrs, "skip")
+                && !has_serde_flag(&f.attrs, "skip_deserializing"))
+            .map(|f| json_key(&f.name, &f.attrs, &decl.attrs))
+            .collect();
         for f in &decl.fields {
+            if has_serde_flag(&f.attrs, "skip") || has_serde_flag(&f.attrs, "skip_deserializing") {
+                let val = if let Some(default_expr) = f.default.clone() {
+                    self.eval_expr(&default_expr, Rc::clone(env)).ok()?
+                } else if matches!(self.resolve_json_type(&f.ty), Type::Optional(_)) {
+                    Value::Nil
+                } else {
+                    return None;
+                };
+                fields.push((f.name.clone(), val));
+                continue;
+            }
+            if has_serde_flag(&f.attrs, "flatten") {
+                let f_ty = self.resolve_json_type(&f.ty);
+                let val = if matches!(f_ty, Type::Dict(..)) {
+                    let filtered: serde_json::Map<String, Json> = obj.iter()
+                        .filter(|(k, _)| !consumed_keys.contains(*k))
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    self.json_to_value(&Json::Object(filtered), &f.ty, env, line)?
+                } else {
+                    self.json_to_value(json, &f.ty, env, line)?
+                };
+                fields.push((f.name.clone(), val));
+                continue;
+            }
             let key = json_key(&f.name, &f.attrs, &decl.attrs);
             let val = match obj.get(&key) {
                 Some(j) => self.json_to_value(j, &f.ty, env, line)?,
@@ -593,9 +624,20 @@ impl Interpreter {
                     Some(decl) => {
                         let mut obj = serde_json::Map::with_capacity(decl.fields.len());
                         for f in &decl.fields {
+                            if has_serde_flag(&f.attrs, "skip") || has_serde_flag(&f.attrs, "skip_serializing") {
+                                continue;
+                            }
                             if let Some((_, val)) = inner.fields.iter().find(|(n, _)| *n == f.name) {
-                                let key = json_key(&f.name, &f.attrs, &decl.attrs);
-                                obj.insert(key, self.value_to_json(val, env));
+                                if has_serde_flag(&f.attrs, "flatten") {
+                                    if let Json::Object(sub) = self.value_to_json(val, env) {
+                                        for (sk, sv) in sub {
+                                            obj.insert(sk, sv);
+                                        }
+                                    }
+                                } else {
+                                    let key = json_key(&f.name, &f.attrs, &decl.attrs);
+                                    obj.insert(key, self.value_to_json(val, env));
+                                }
                             }
                         }
                         Json::Object(obj)
@@ -673,6 +715,30 @@ impl Interpreter {
             let mut obj = serde_json::Map::with_capacity(1);
             obj.insert(tag, payload.unwrap_or(Json::Null));
             Json::Object(obj)
+        }
+    }
+
+    fn json_key_to_value(key: &str, key_ty: &Type) -> Option<Value> {
+        match key_ty {
+            Type::Str => Some(Value::Str(key.to_string())),
+            Type::Bool => match key {
+                "true" => Some(Value::Bool(true)),
+                "false" => Some(Value::Bool(false)),
+                _ => None,
+            },
+            Type::Int => key.parse::<i64>().ok().map(Value::Int),
+            Type::Int64 => key.parse::<i64>().ok().map(Value::Int64),
+            Type::Int8 => key.parse::<i8>().ok().map(Value::Int8),
+            Type::Int16 => key.parse::<i16>().ok().map(Value::Int16),
+            Type::Int32 => key.parse::<i32>().ok().map(Value::Int32),
+            Type::Int128 => key.parse::<i128>().ok().map(Value::Int128),
+            Type::Uint => key.parse::<u64>().ok().map(Value::Uint),
+            Type::Uint64 => key.parse::<u64>().ok().map(Value::Uint64),
+            Type::Uint8 => key.parse::<u8>().ok().map(Value::Uint8),
+            Type::Uint16 => key.parse::<u16>().ok().map(Value::Uint16),
+            Type::Uint32 => key.parse::<u32>().ok().map(Value::Uint32),
+            Type::Uint128 => key.parse::<u128>().ok().map(Value::Uint128),
+            _ => None,
         }
     }
 }
